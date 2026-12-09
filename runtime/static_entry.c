@@ -2347,9 +2347,16 @@ static int setup_process(const char *game_root, const char *user_root,
     /* COM/D3D11 object model: arena for vtables and guest objects. */
     diag_install();
     d3d9t_init(g_flat);
-    {   /* compiled-shader cache of the D3DX bridge: private, next to the saves */
-        char cache[1024];
-        snprintf(cache, sizeof cache, "%s/port-shader-cache", user_root);
+    {   /* compiled-shader cache of the D3DX bridge: prefer Android/data/.../files/shader-cache
+         * when present (so manual AOT installs work without ADB or port.env), else private user_root */
+        char cache[1024], ext_cache[1024];
+        struct stat cst;
+        snprintf(ext_cache, sizeof ext_cache, "%s/../shader-cache", game_root);
+        if (!getenv("PORT_SHADER_CACHE") && stat(ext_cache, &cst) == 0 && S_ISDIR(cst.st_mode)) {
+            snprintf(cache, sizeof cache, "%s", ext_cache);
+        } else {
+            snprintf(cache, sizeof cache, "%s/port-shader-cache", user_root);
+        }
         d3dxt_init(g_flat, cache);
     }
 #ifndef __ANDROID__
@@ -2649,8 +2656,13 @@ int port_selftest_import(const char *dll, const char *name, const uint32_t *args
  * no command line: PORT_OEP, PORT_NLS, PORT_SHADER_CACHE, PORT_TRACE_* ... */
 static void load_port_env(const char *game_root) {
     char path[1024], line[1024];
-    snprintf(path, sizeof path, "%s/port.env", game_root);
-    FILE *f = fopen(path, "r");
+    const char *candidates[] = { "%s/port.env", "%s/port.env.txt", "%s/../port.env" };
+    FILE *f = NULL;
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        snprintf(path, sizeof path, candidates[i], game_root);
+        f = fopen(path, "r");
+        if (f) break;
+    }
     if (!f) return;
     while (fgets(line, sizeof line, f)) {
         char *end = line + strlen(line);

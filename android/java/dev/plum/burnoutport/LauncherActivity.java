@@ -380,6 +380,16 @@ public class LauncherActivity extends Activity {
     }
 
     private void refresh() {
+        VulkanDriverManager.ImportResult dropRes = driverManager.importFromDropFolder(filesDir());
+        if (dropRes != null) {
+            if (dropRes.ok) {
+                prefs.edit().putString("driver", "custom").apply();
+                writeRuntimeConfig();
+                appendLauncherLog("auto-imported drop-folder driver: " + (dropRes.info != null ? dropRes.info.name : "custom"));
+            } else {
+                appendLauncherLog("drop-folder driver import failed: " + dropRes.message);
+            }
+        }
         boolean ok = GameImporter.installed(gameDir());
         playBtn.setEnabled(ok);
         status.setText(ok ? R.string.status_data_found : R.string.status_no_data);
@@ -500,6 +510,11 @@ public class LauncherActivity extends Activity {
                 if (name.isEmpty() || name.contains("..") || isCacheSubdir(name) || ze.isDirectory()) {
                     zis.closeEntry();
                     continue;
+                }
+                // Bare PC save files at the ZIP root (e.g. Profile.BurnoutParadiseSave) go straight
+                // into the game's AppData/Local/Criterion Games/Burnout Paradise/Save/ directory.
+                if (!name.contains("/") && name.toLowerCase(Locale.ROOT).endsWith(".burnoutparadisesave")) {
+                    name = "AppData/Local/Criterion Games/Burnout Paradise/Save/" + name;
                 }
                 File dst = new File(root, name);
                 String canonDst = dst.getCanonicalPath();

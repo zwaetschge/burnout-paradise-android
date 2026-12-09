@@ -122,8 +122,169 @@ struct Object {
     uint16_t iface = 0;
     uint32_t shadow = 0, shadow_size = 0;           // vertex/index buffer: guest copy
     bool dynamic = false;                           // vertex/index buffer: D3DUSAGE_DYNAMIC
+    D3DFORMAT dxt_format = D3DFMT_UNKNOWN;          // non-zero when emulated as A8R8G8B8 on non-BC GPUs (e.g. Mali)
     std::vector<BufferLock> locks;
 };
+
+std::atomic<bool> g_dxt_emulate{false};             // enabled lazily on GPUs lacking Vulkan BC/S3TC (Mali)
+
+inline unsigned dxt_mode_of(D3DFORMAT fmt) {
+    switch ((uint32_t)fmt) {
+    case D3DFMT_DXT1: return 1;
+    case D3DFMT_DXT2: case D3DFMT_DXT3: return 3;
+    case D3DFMT_DXT4: case D3DFMT_DXT5: return 5;
+    default: return 0;
+    }
+}
+
+// Fast zero-alloc DXT1/DXT3/DXT5 -> D3D9 A8R8G8B8 (little-endian BGRA8) block decoder for Mali/non-BC GPUs.
+static void decode_dxt_to_bgra8(unsigned mode, uint32_t width, uint32_t height,
+                                const uint8_t *src, uint32_t src_pitch,
+                                uint8_t *dst, uint32_t dst_pitch) {
+    if ((mode != 1 && mode != 3 && mode != 5) || !width || !height || !src || !dst) return;
+    const uint32_t block_bytes = (mode == 1) ? 8u : 16u;
+    const uint32_t bx_count = (width + 3u) >> 2;
+    const uint32_t by_count = (height + 3u) >> 2;
+    const uint32_t alpha_base = (mode == 1) ? 0xFF000000u : 0x00000000u;
+
+    for (uint32_t by = 0; by < by_count; ++by) {
+        const uint32_t py0 = by << 2;
+        const uint32_t rows_avail = (py0 + 4u <= height) ? 4u : (height - py0);
+        const uint8_t *row_blocks = src + (size_t)by * src_pitch;
+
+        for (uint32_t bx = 0; bx < bx_count; ++bx) {
+            const uint8_t *block = row_blocks + (size_t)bx * block_bytes;
+            const uint8_t *colors = block + (mode == 1 ? 0 : 8);
+            uint16_t c0, c1;
+            memcpy(&c0, colors, 2);
+            memcpy(&c1, colors + 2, 2);
+
+            uint32_t r0 = (c0 >> 11) & 31u; r0 = (r0 << 3) | (r0 >> 2);
+            uint32_t g0 = (c0 >> 5) & 63u;  g0 = (g0 << 2) | (g0 >> 4);
+            uint32_t b0 = c0 & 31u;         b0 = (b0 << 3) | (b0 >> 2);
+            uint32_t r1 = (c1 >> 11) & 31u; r1 = (r1 << 3) | (r1 >> 2);
+            uint32_t g1 = (c1 >> 5) & 63u;  g1 = (g1 << 2) | (g1 >> 4);
+            uint32_t b1 = c1 & 31u;         b1 = (b1 << 3) | (b1 >> 2);
+
+            // D3D9 A8R8G8B8 in little-endian memory is [B, G, R, A].
+            uint32_t pal[4];
+            pal[0] = b0 | (g0 << 8) | (r0 << 16) | alpha_base;
+            pal[1] = b1 | (g1 << 8) | (r1 << 16) | alpha_base;
+            if (mode != 1 || c0 > c1) {
+                uint32_t r2 = ((2u * r0 + r1) * 0xAAABu) >> 17;
+                uint32_t g2 = ((2u * g0 + g1) * 0xAAABu) >> 17;
+                uint32_t b2 = ((2u * b0 + b1) * 0xAAABu) >> 17;
+                uint32_t r3 = ((r0 + 2u * r1) * 0xAAABu) >> 17;
+                uint32_t g3 = ((g0 + 2u * g1) * 0xAAABu) >> 17;
+                uint32_t b3 = ((b0 + 2u * b1) * 0xAAABu) >> 17;
+                pal[2] = b2 | (g2 << 8) | (r2 << 16) | alpha_base;
+                pal[3] = b3 | (g3 << 8) | (r3 << 16) | alpha_base;
+            } else {
+                uint32_t r2 = (r0 + r1) >> 1;
+                uint32_t g2 = (g0 + g1) >> 1;
+                uint32_t b2 = (b0 + b1) >> 1;
+                pal[2] = b2 | (g2 << 8) | (r2 << 16) | 0xFF000000u;
+                pal[3] = 0u;
+            }
+
+            uint32_t idx;
+            memcpy(&idx, colors + 4, 4);
+            const uint32_t px0 = bx << 2;
+            const uint32_t cols_avail = (px0 + 4u <= width) ? 4u : (width - px0);
+            uint8_t *out_base = dst + (size_t)py0 * dst_pitch + (size_t)px0 * 4u;
+
+            if (mode == 1) {
+                if (rows_avail == 4u && cols_avail == 4u) {
+                    for (uint32_t r = 0; r < 4u; ++r) {
+                        uint32_t row_pix[4] = {
+                            pal[idx & 3u], pal[(idx >> 2) & 3u], pal[(idx >> 4) & 3u], pal[(idx >> 6) & 3u]
+                        };
+                        memcpy(out_base + (size_t)r * dst_pitch, row_pix, 16);
+                        idx >>= 8;
+                    }
+                } else {
+                    for (uint32_t r = 0; r < rows_avail; ++r) {
+                        uint8_t *rp = out_base + (size_t)r * dst_pitch;
+                        for (uint32_t c = 0; c < cols_avail; ++c) {
+                            uint32_t px = pal[(idx >> ((r * 4u + c) * 2u)) & 3u];
+                            memcpy(rp + c * 4u, &px, 4);
+                        }
+                    }
+                }
+            } else if (mode == 3) {
+                uint64_t a64;
+                memcpy(&a64, block, 8);
+                if (rows_avail == 4u && cols_avail == 4u) {
+                    for (uint32_t r = 0; r < 4u; ++r) {
+                        uint32_t row_pix[4] = {
+                            pal[idx & 3u]        | ((((uint32_t)a64        & 15u) * 17u) << 24),
+                            pal[(idx >> 2) & 3u] | ((((uint32_t)(a64 >> 4) & 15u) * 17u) << 24),
+                            pal[(idx >> 4) & 3u] | ((((uint32_t)(a64 >> 8) & 15u) * 17u) << 24),
+                            pal[(idx >> 6) & 3u] | ((((uint32_t)(a64 >> 12)& 15u) * 17u) << 24),
+                        };
+                        memcpy(out_base + (size_t)r * dst_pitch, row_pix, 16);
+                        idx >>= 8;
+                        a64 >>= 16;
+                    }
+                } else {
+                    for (uint32_t r = 0; r < rows_avail; ++r) {
+                        uint8_t *rp = out_base + (size_t)r * dst_pitch;
+                        for (uint32_t c = 0; c < cols_avail; ++c) {
+                            uint32_t p = r * 4u + c;
+                            uint32_t a = (((uint32_t)(a64 >> (p * 4u)) & 15u) * 17u) << 24;
+                            uint32_t px = pal[(idx >> (p * 2u)) & 3u] | a;
+                            memcpy(rp + c * 4u, &px, 4);
+                        }
+                    }
+                }
+            } else {
+                uint32_t a0 = block[0], a1 = block[1];
+                uint32_t alpha[8];
+                alpha[0] = a0 << 24;
+                alpha[1] = a1 << 24;
+                if (a0 > a1) {
+                    alpha[2] = (((6u * a0 + 1u * a1) * 0x924Au) >> 18) << 24;
+                    alpha[3] = (((5u * a0 + 2u * a1) * 0x924Au) >> 18) << 24;
+                    alpha[4] = (((4u * a0 + 3u * a1) * 0x924Au) >> 18) << 24;
+                    alpha[5] = (((3u * a0 + 4u * a1) * 0x924Au) >> 18) << 24;
+                    alpha[6] = (((2u * a0 + 5u * a1) * 0x924Au) >> 18) << 24;
+                    alpha[7] = (((1u * a0 + 6u * a1) * 0x924Au) >> 18) << 24;
+                } else {
+                    alpha[2] = (((4u * a0 + 1u * a1) * 0xCCCDu) >> 18) << 24;
+                    alpha[3] = (((3u * a0 + 2u * a1) * 0xCCCDu) >> 18) << 24;
+                    alpha[4] = (((2u * a0 + 3u * a1) * 0xCCCDu) >> 18) << 24;
+                    alpha[5] = (((1u * a0 + 4u * a1) * 0xCCCDu) >> 18) << 24;
+                    alpha[6] = 0u;
+                    alpha[7] = 0xFF000000u;
+                }
+                uint64_t aidx = (uint64_t)block[2] | ((uint64_t)block[3] << 8) | ((uint64_t)block[4] << 16)
+                              | ((uint64_t)block[5] << 24) | ((uint64_t)block[6] << 32) | ((uint64_t)block[7] << 40);
+                if (rows_avail == 4u && cols_avail == 4u) {
+                    for (uint32_t r = 0; r < 4u; ++r) {
+                        uint32_t row_pix[4] = {
+                            pal[idx & 3u]        | alpha[aidx & 7u],
+                            pal[(idx >> 2) & 3u] | alpha[(aidx >> 3) & 7u],
+                            pal[(idx >> 4) & 3u] | alpha[(aidx >> 6) & 7u],
+                            pal[(idx >> 6) & 3u] | alpha[(aidx >> 9) & 7u],
+                        };
+                        memcpy(out_base + (size_t)r * dst_pitch, row_pix, 16);
+                        idx >>= 8;
+                        aidx >>= 12;
+                    }
+                } else {
+                    for (uint32_t r = 0; r < rows_avail; ++r) {
+                        uint8_t *rp = out_base + (size_t)r * dst_pitch;
+                        for (uint32_t c = 0; c < cols_avail; ++c) {
+                            uint32_t p = r * 4u + c;
+                            uint32_t px = pal[(idx >> (p * 2u)) & 3u] | alpha[(aidx >> (p * 3u)) & 7u];
+                            memcpy(rp + c * 4u, &px, 4);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 std::mutex g_lock;                                  // objects, locks, texture locks
 Object *g_objects[kMaxObjects];
@@ -134,6 +295,8 @@ struct TextureLock {
     uint32_t guest; uint8_t *host;
     uint32_t pitch, rows, row_bytes, slice_pitch, slices;
     bool write;
+    D3DFORMAT dxt_format = D3DFMT_UNKNOWN;
+    uint32_t dxt_w = 0, dxt_h = 0, host_pitch = 0;
 };
 std::unordered_map<uint64_t, TextureLock> g_texture_locks;   // (object, subresource)
 
@@ -249,6 +412,15 @@ extern "C" void port_act_leave(const char *previous);
 extern "C" int port_stats_active(void);
 extern "C" int port_sim_hz;                      // runtime/static_entry.c (port patch sim-rate)
 extern "C" void port_bridge_stat(const char *name, uint64_t ns);
+int S_CheckDeviceFormat(const uint32_t *a, uint32_t *r);
+int S_CreateTexture(const uint32_t *a, uint32_t *r);
+int S_CreateCubeTexture(const uint32_t *a, uint32_t *r);
+int S_CreateOffscreenPlainSurface(const uint32_t *a, uint32_t *r);
+int S_SurfaceGetDesc(const uint32_t *a, uint32_t *r);
+int S_TextureGetLevelDesc(const uint32_t *a, uint32_t *r);
+int S_TextureGetSurfaceLevel(const uint32_t *a, uint32_t *r);
+int S_CubeGetLevelDesc(const uint32_t *a, uint32_t *r);
+int S_CubeGetCubeMapSurface(const uint32_t *a, uint32_t *r);
 int S_DevicePresent(const uint32_t *a, uint32_t *r);
 int S_SwapChainPresent(const uint32_t *a, uint32_t *r);
 int S_GetPresentParameters(const uint32_t *a, uint32_t *r);
@@ -352,6 +524,7 @@ int S_Release(const uint32_t *a, uint32_t *r) {
         uint32_t shadow = 0;
         {
             std::lock_guard<std::mutex> guard(g_lock);
+            object->dxt_format = D3DFMT_UNKNOWN;
             if (object->locks.empty()) { shadow = object->shadow; object->shadow = 0; object->shadow_size = 0; }
         }
         ga_free(shadow);
@@ -379,6 +552,23 @@ int S_GetAdapterMonitor(const uint32_t *a, uint32_t *r) {
     return 0;
 }
 
+int S_CheckDeviceFormat(const uint32_t *a, uint32_t *r) {
+    IDirect3D9 *self = (IDirect3D9 *)host_of(a[0]);
+    if (!self) return stop("unknown-this");
+    HRESULT hr = self->CheckDeviceFormat((UINT)a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3], (DWORD)a[4], (D3DRESOURCETYPE)a[5], (D3DFORMAT)a[6]);
+    if (FAILED(hr) && dxt_mode_of((D3DFORMAT)a[6]) != 0 &&
+        ((DWORD)a[4] & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) == 0 &&
+        (a[5] == D3DRTYPE_TEXTURE || a[5] == D3DRTYPE_CUBETEXTURE || a[5] == D3DRTYPE_SURFACE)) {
+        if (SUCCEEDED(self->CheckDeviceFormat((UINT)a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3], (DWORD)a[4], (D3DRESOURCETYPE)a[5], D3DFMT_A8R8G8B8))) {
+            if (!g_dxt_emulate.exchange(true))
+                LOGF("D3D9T GPU lacks Vulkan BC/DXT support: enabling CPU DXT1/DXT3/DXT5 -> A8R8G8B8 fallback");
+            hr = D3D_OK;
+        }
+    }
+    *r = (uint32_t)hr;
+    return 0;
+}
+
 int S_CreateDevice(const uint32_t *a, uint32_t *r) {
     IDirect3D9 *self = (IDirect3D9 *)host_of(a[0]);
     if (!self) return stop("unknown-this");
@@ -398,9 +588,190 @@ int S_CreateDevice(const uint32_t *a, uint32_t *r) {
     HRESULT hr = self->CreateDevice(a[1], (D3DDEVTYPE)a[2], hwnd_of(a[3]), a[4], &pp, &device);
     LOGF("D3D9T CreateDevice adapter=%u type=%u focus=0x%08X behavior=0x%08X", (unsigned)a[1], (unsigned)a[2], (unsigned)a[3], (unsigned)a[4]);
     log_present_parameters("CreateDevice", &pp, hr);
+    if (SUCCEEDED(hr) && !g_dxt_emulate.load()) {
+        if (FAILED(self->CheckDeviceFormat(a[1], (D3DDEVTYPE)a[2], D3DFMT_X8R8G8B8, 0, D3DRTYPE_TEXTURE, D3DFMT_DXT5))) {
+            if (!g_dxt_emulate.exchange(true))
+                LOGF("D3D9T GPU lacks Vulkan BC/DXT support: enabling CPU DXT1/DXT3/DXT5 -> A8R8G8B8 fallback");
+        }
+    }
     present_to_guest(a[5], &pp, false);
     W32(a[6], SUCCEEDED(hr) ? wrap_typed(device, IF_IDirect3DDevice9) : 0);
     *r = (uint32_t)hr;
+    return 0;
+}
+
+int S_CreateTexture(const uint32_t *a, uint32_t *r) {
+    IDirect3DDevice9 *self = (IDirect3DDevice9 *)host_of(a[0]);
+    if (!self) return stop("unknown-this");
+    IDirect3DTexture9 *o7 = nullptr;
+    if (a[8]) return stop("shared-handle");
+    D3DFORMAT orig_fmt = (D3DFORMAT)a[5];
+    DWORD usage = (DWORD)a[4];
+    bool can_emu = dxt_mode_of(orig_fmt) != 0 && (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) == 0;
+    bool used_emu = false;
+    HRESULT hr;
+    if (can_emu && g_dxt_emulate.load()) {
+        hr = self->CreateTexture((UINT)a[1], (UINT)a[2], (UINT)a[3], usage, D3DFMT_A8R8G8B8, (D3DPOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
+        used_emu = SUCCEEDED(hr);
+    } else {
+        hr = self->CreateTexture((UINT)a[1], (UINT)a[2], (UINT)a[3], usage, orig_fmt, (D3DPOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
+        if (FAILED(hr) && can_emu) {
+            hr = self->CreateTexture((UINT)a[1], (UINT)a[2], (UINT)a[3], usage, D3DFMT_A8R8G8B8, (D3DPOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
+            if (SUCCEEDED(hr)) {
+                used_emu = true;
+                if (!g_dxt_emulate.exchange(true))
+                    LOGF("D3D9T CreateTexture DXT fallback triggered: enabling CPU DXT1/DXT3/DXT5 -> A8R8G8B8");
+            }
+        }
+    }
+    *r = (uint32_t)hr;
+    if (a[7]) {
+        uint32_t va = wrap_typed(o7, IF_IDirect3DTexture9);
+        if (va) {
+            std::lock_guard<std::mutex> guard(g_lock);
+            Object *obj = object_of(va);
+            if (obj) obj->dxt_format = used_emu ? orig_fmt : D3DFMT_UNKNOWN;
+        }
+        W32(a[7], va);
+    }
+    return 0;
+}
+
+int S_CreateCubeTexture(const uint32_t *a, uint32_t *r) {
+    IDirect3DDevice9 *self = (IDirect3DDevice9 *)host_of(a[0]);
+    if (!self) return stop("unknown-this");
+    IDirect3DCubeTexture9 *o6 = nullptr;
+    if (a[7]) return stop("shared-handle");
+    D3DFORMAT orig_fmt = (D3DFORMAT)a[4];
+    DWORD usage = (DWORD)a[3];
+    bool can_emu = dxt_mode_of(orig_fmt) != 0 && (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) == 0;
+    bool used_emu = false;
+    HRESULT hr;
+    if (can_emu && g_dxt_emulate.load()) {
+        hr = self->CreateCubeTexture((UINT)a[1], (UINT)a[2], usage, D3DFMT_A8R8G8B8, (D3DPOOL)a[5], a[6] ? &o6 : nullptr, nullptr);
+        used_emu = SUCCEEDED(hr);
+    } else {
+        hr = self->CreateCubeTexture((UINT)a[1], (UINT)a[2], usage, orig_fmt, (D3DPOOL)a[5], a[6] ? &o6 : nullptr, nullptr);
+        if (FAILED(hr) && can_emu) {
+            hr = self->CreateCubeTexture((UINT)a[1], (UINT)a[2], usage, D3DFMT_A8R8G8B8, (D3DPOOL)a[5], a[6] ? &o6 : nullptr, nullptr);
+            if (SUCCEEDED(hr)) {
+                used_emu = true;
+                if (!g_dxt_emulate.exchange(true))
+                    LOGF("D3D9T CreateCubeTexture DXT fallback triggered: enabling CPU DXT1/DXT3/DXT5 -> A8R8G8B8");
+            }
+        }
+    }
+    *r = (uint32_t)hr;
+    if (a[6]) {
+        uint32_t va = wrap_typed(o6, IF_IDirect3DCubeTexture9);
+        if (va) {
+            std::lock_guard<std::mutex> guard(g_lock);
+            Object *obj = object_of(va);
+            if (obj) obj->dxt_format = used_emu ? orig_fmt : D3DFMT_UNKNOWN;
+        }
+        W32(a[6], va);
+    }
+    return 0;
+}
+
+int S_CreateOffscreenPlainSurface(const uint32_t *a, uint32_t *r) {
+    IDirect3DDevice9 *self = (IDirect3DDevice9 *)host_of(a[0]);
+    if (!self) return stop("unknown-this");
+    IDirect3DSurface9 *o5 = nullptr;
+    if (a[6]) return stop("shared-handle");
+    D3DFORMAT orig_fmt = (D3DFORMAT)a[3];
+    bool can_emu = dxt_mode_of(orig_fmt) != 0;
+    bool used_emu = false;
+    HRESULT hr;
+    if (can_emu && g_dxt_emulate.load()) {
+        hr = self->CreateOffscreenPlainSurface((UINT)a[1], (UINT)a[2], D3DFMT_A8R8G8B8, (D3DPOOL)a[4], a[5] ? &o5 : nullptr, nullptr);
+        used_emu = SUCCEEDED(hr);
+    } else {
+        hr = self->CreateOffscreenPlainSurface((UINT)a[1], (UINT)a[2], orig_fmt, (D3DPOOL)a[4], a[5] ? &o5 : nullptr, nullptr);
+        if (FAILED(hr) && can_emu) {
+            hr = self->CreateOffscreenPlainSurface((UINT)a[1], (UINT)a[2], D3DFMT_A8R8G8B8, (D3DPOOL)a[4], a[5] ? &o5 : nullptr, nullptr);
+            if (SUCCEEDED(hr)) {
+                used_emu = true;
+                g_dxt_emulate.store(true);
+            }
+        }
+    }
+    *r = (uint32_t)hr;
+    if (a[5]) {
+        uint32_t va = wrap_typed(o5, IF_IDirect3DSurface9);
+        if (va) {
+            std::lock_guard<std::mutex> guard(g_lock);
+            Object *obj = object_of(va);
+            if (obj) obj->dxt_format = used_emu ? orig_fmt : D3DFMT_UNKNOWN;
+        }
+        W32(a[5], va);
+    }
+    return 0;
+}
+
+int S_SurfaceGetDesc(const uint32_t *a, uint32_t *r) {
+    Object *obj = object_of(a[0]);
+    if (!obj || !obj->host) return stop("unknown-this");
+    D3DSURFACE_DESC *desc = (D3DSURFACE_DESC *)P(a[1]);
+    HRESULT hr = ((IDirect3DSurface9 *)obj->host)->GetDesc(desc);
+    if (SUCCEEDED(hr) && desc && obj->dxt_format != D3DFMT_UNKNOWN) desc->Format = obj->dxt_format;
+    *r = (uint32_t)hr;
+    return 0;
+}
+
+int S_TextureGetLevelDesc(const uint32_t *a, uint32_t *r) {
+    Object *obj = object_of(a[0]);
+    if (!obj || !obj->host) return stop("unknown-this");
+    D3DSURFACE_DESC *desc = (D3DSURFACE_DESC *)P(a[2]);
+    HRESULT hr = ((IDirect3DTexture9 *)obj->host)->GetLevelDesc((UINT)a[1], desc);
+    if (SUCCEEDED(hr) && desc && obj->dxt_format != D3DFMT_UNKNOWN) desc->Format = obj->dxt_format;
+    *r = (uint32_t)hr;
+    return 0;
+}
+
+int S_TextureGetSurfaceLevel(const uint32_t *a, uint32_t *r) {
+    Object *obj = object_of(a[0]);
+    if (!obj || !obj->host) return stop("unknown-this");
+    IDirect3DSurface9 *o2 = nullptr;
+    HRESULT hr = ((IDirect3DTexture9 *)obj->host)->GetSurfaceLevel((UINT)a[1], a[2] ? &o2 : nullptr);
+    *r = (uint32_t)hr;
+    if (a[2]) {
+        uint32_t va = wrap_typed(o2, IF_IDirect3DSurface9);
+        if (va && obj->dxt_format != D3DFMT_UNKNOWN) {
+            std::lock_guard<std::mutex> guard(g_lock);
+            Object *child = object_of(va);
+            if (child) child->dxt_format = obj->dxt_format;
+        }
+        W32(a[2], va);
+    }
+    return 0;
+}
+
+int S_CubeGetLevelDesc(const uint32_t *a, uint32_t *r) {
+    Object *obj = object_of(a[0]);
+    if (!obj || !obj->host) return stop("unknown-this");
+    D3DSURFACE_DESC *desc = (D3DSURFACE_DESC *)P(a[2]);
+    HRESULT hr = ((IDirect3DCubeTexture9 *)obj->host)->GetLevelDesc((UINT)a[1], desc);
+    if (SUCCEEDED(hr) && desc && obj->dxt_format != D3DFMT_UNKNOWN) desc->Format = obj->dxt_format;
+    *r = (uint32_t)hr;
+    return 0;
+}
+
+int S_CubeGetCubeMapSurface(const uint32_t *a, uint32_t *r) {
+    Object *obj = object_of(a[0]);
+    if (!obj || !obj->host) return stop("unknown-this");
+    IDirect3DSurface9 *o3 = nullptr;
+    HRESULT hr = ((IDirect3DCubeTexture9 *)obj->host)->GetCubeMapSurface((D3DCUBEMAP_FACES)a[1], (UINT)a[2], a[3] ? &o3 : nullptr);
+    *r = (uint32_t)hr;
+    if (a[3]) {
+        uint32_t va = wrap_typed(o3, IF_IDirect3DSurface9);
+        if (va && obj->dxt_format != D3DFMT_UNKNOWN) {
+            std::lock_guard<std::mutex> guard(g_lock);
+            Object *child = object_of(va);
+            if (child) child->dxt_format = obj->dxt_format;
+        }
+        W32(a[3], va);
+    }
     return 0;
 }
 
@@ -892,7 +1263,14 @@ void end_texture_lock(uint32_t object, uint32_t sub) {
         lock = found->second;
         g_texture_locks.erase(found);
     }
-    if (lock.write) copy_rows(lock.host, g_base + lock.guest, lock);
+    if (lock.write) {
+        if (lock.dxt_format != D3DFMT_UNKNOWN) {
+            decode_dxt_to_bgra8(dxt_mode_of(lock.dxt_format), lock.dxt_w, lock.dxt_h,
+                                g_base + lock.guest, lock.pitch, lock.host, lock.host_pitch);
+        } else {
+            copy_rows(lock.host, g_base + lock.guest, lock);
+        }
+    }
     ga_free(lock.guest);
 }
 
@@ -902,6 +1280,41 @@ int finish_lock_rect(uint32_t object, uint32_t sub, HRESULT hr, const D3DSURFACE
     if (FAILED(hr)) { if (out) { W32(out, 0); W32(out + 4, 0); } return 0; }
     uint32_t width = desc.Width, height = desc.Height;
     if (rect) { const int32_t *q = (const int32_t *)(g_base + rect); width = (uint32_t)(q[2] - q[0]); height = (uint32_t)(q[3] - q[1]); }
+    Object *obj = object_of(object);
+    D3DFORMAT dxt = obj ? obj->dxt_format : D3DFMT_UNKNOWN;
+    if (dxt != D3DFMT_UNKNOWN) {
+        if (lr.Pitch <= 0 || !lr.pBits) return stop("lock-pitch");
+        unsigned mode = dxt_mode_of(dxt);
+        uint32_t block_bytes = (mode == 1) ? 8u : 16u;
+        uint32_t dxt_pitch = ((width + 3u) / 4u) * block_bytes;
+        uint32_t dxt_rows = (height + 3u) / 4u;
+        uint64_t total = (uint64_t)dxt_rows * dxt_pitch;
+        if (!total || total > 0x40000000ull) return stop("lock-size");
+        uint32_t guest = ga_alloc((uint32_t)total);
+        if (!guest) return stop("lock-arena-exhausted");
+        if (!(flags & D3DLOCK_DISCARD)) memset(g_base + guest, 0, (size_t)total);
+        TextureLock lock;
+        lock.guest = guest;
+        lock.host = (uint8_t *)lr.pBits;
+        lock.pitch = dxt_pitch;
+        lock.rows = dxt_rows;
+        lock.row_bytes = dxt_pitch;
+        lock.slice_pitch = (uint32_t)total;
+        lock.slices = 1;
+        lock.write = !(flags & D3DLOCK_READONLY);
+        lock.dxt_format = dxt;
+        lock.dxt_w = width;
+        lock.dxt_h = height;
+        lock.host_pitch = (uint32_t)lr.Pitch;
+        {
+            std::lock_guard<std::mutex> guard(g_lock);
+            auto old = g_texture_locks.find(lock_key(object, sub));
+            if (old != g_texture_locks.end()) { uint32_t stale = old->second.guest; g_texture_locks.erase(old); ga_free(stale); }
+            g_texture_locks[lock_key(object, sub)] = lock;
+        }
+        W32(out, dxt_pitch); W32(out + 4, guest);
+        return 0;
+    }
     uint32_t guest = 0;
     if (begin_texture_lock(object, sub, desc.Format, width, height, 1, lr.pBits, lr.Pitch, 0, flags, &guest)) return -1;
     W32(out, (uint32_t)lr.Pitch); W32(out + 4, guest);
@@ -1194,6 +1607,7 @@ static bool load_dxvk_lib(const char *name) {
 
 void load_dxvk() {
     if (!getenv("DXVK_WSI_DRIVER")) setenv("DXVK_WSI_DRIVER", "Android", 1);
+    if (!getenv("DXVK_CONFIG")) setenv("DXVK_CONFIG", "d3d9.floatEmulation = Strict; d3d9.invariantPosition = True", 1);
     if (!getenv("DXVK_STATE_CACHE_PATH")) {
         const char *user_root = getenv("PORT_USER_ROOT");
         if (user_root && user_root[0]) {

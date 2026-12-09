@@ -245,16 +245,22 @@ extern "C" void port_load_custom_vulkan_driver(void) {
     if (!drv_dir.empty() && drv_dir.back() != '/') drv_dir += '/';
     std::string full_path = drv_dir + drv_lib;
     void *h = nullptr;
+    const char *load_via = "none";
 #ifdef PORT_ADRENOTOOLS
     if (!hooks.empty()) {
         h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
             temp_dir && *temp_dir ? temp_dir : nullptr,
             hooks.c_str(), drv_dir.c_str(), drv_lib.c_str(), nullptr, nullptr);
+        if (h) load_via = "adrenotools";
+        else __android_log_print(ANDROID_LOG_WARN, "burnoutport",
+            "Vulkan driver: adrenotools_open_libvulkan returned NULL for '%s' (hooks='%s')",
+            full_path.c_str(), hooks.c_str());
     }
 #endif
     if (!h) {
         // Fallback to direct dlopen for non-Adrenotools/standard ICD .so drivers.
         h = dlopen(full_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (h) load_via = "dlopen";
     }
     if (h) {
         void *fn = dlsym(h, "vkGetInstanceProcAddr");
@@ -264,16 +270,16 @@ extern "C" void port_load_custom_vulkan_driver(void) {
             g_custom_gipa = fn;
             g_active_api_version = api;
             if (is_custom) {
-                set_summary("Vulkan driver: Custom ('%s', vk='%s', path='%s')",
-                    custom_label.c_str(), vk_name.empty() ? drv_lib.c_str() : vk_name.c_str(), full_path.c_str());
+                set_summary("Vulkan driver: Custom ('%s', vk='%s', via=%s)",
+                    custom_label.c_str(), vk_name.empty() ? drv_lib.c_str() : vk_name.c_str(), load_via);
             } else {
-                set_summary("Vulkan driver: Bundled Turnip ('%s', detected='%s', path='%s')",
-                    vk_name.empty() ? drv_lib.c_str() : vk_name.c_str(), detected_gpu.c_str(), full_path.c_str());
+                set_summary("Vulkan driver: Bundled Turnip ('%s', detected='%s', via=%s)",
+                    vk_name.empty() ? drv_lib.c_str() : vk_name.c_str(), detected_gpu.c_str(), load_via);
             }
         } else {
             dlclose(h);
-            set_summary("Vulkan driver: System fallback (%s 0 adapters, path='%s')",
-                is_custom ? custom_label.c_str() : "Turnip", full_path.c_str());
+            set_summary("Vulkan driver: System fallback (%s 0 adapters via %s, path='%s')",
+                is_custom ? custom_label.c_str() : "Turnip", load_via, full_path.c_str());
         }
     } else {
         set_summary("Vulkan driver: System fallback (%s load failed, path='%s')",

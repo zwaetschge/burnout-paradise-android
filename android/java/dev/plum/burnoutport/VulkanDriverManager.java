@@ -119,12 +119,32 @@ final class VulkanDriverManager {
         }
     }
 
+    ImportResult importFromDropFolder(File externalFilesDir) {
+        if (externalFilesDir == null) return null;
+        File dropDir = new File(externalFilesDir, "drivers");
+        if (!dropDir.isDirectory()) return null;
+        File[] list = dropDir.listFiles();
+        if (list == null) return null;
+        File best = null;
+        for (File f : list) {
+            if (!f.isFile()) continue;
+            String n = f.getName().toLowerCase(Locale.ROOT);
+            if (!n.endsWith(".zip") && !n.endsWith(".so")) continue;
+            if (best == null || f.lastModified() > best.lastModified()) best = f;
+        }
+        if (best == null) return null;
+        ImportResult res = importFile(best, best.getName());
+        if (res.ok) {
+            best.delete();
+        }
+        return res;
+    }
+
     ImportResult importUri(Uri uri) {
         ContentResolver cr = ctx.getContentResolver();
         String displayName = queryDisplayName(cr, uri);
         if (displayName == null || displayName.isEmpty()) displayName = "custom_driver";
-
-        File stage = new File(ctx.getCacheDir(), "driver_stage_" + System.currentTimeMillis());
+        File stage = new File(ctx.getCacheDir(), "driver_uri_" + System.currentTimeMillis());
         try {
             if (!stage.mkdirs()) {
                 return new ImportResult(false, ctx.getString(R.string.driver_import_failed, "mkdir failed"), null);
@@ -145,6 +165,21 @@ final class VulkanDriverManager {
                     }
                     out.write(buf, 0, n);
                 }
+            }
+            return importFile(picked, displayName);
+        } catch (Exception e) {
+            String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+            return new ImportResult(false, ctx.getString(R.string.driver_import_failed, msg), null);
+        } finally {
+            deleteRecursive(stage);
+        }
+    }
+
+    private ImportResult importFile(File picked, String displayName) {
+        File stage = new File(ctx.getCacheDir(), "driver_stage_" + System.currentTimeMillis());
+        try {
+            if (!stage.mkdirs()) {
+                return new ImportResult(false, ctx.getString(R.string.driver_import_failed, "mkdir failed"), null);
             }
 
             byte[] magic = new byte[4];

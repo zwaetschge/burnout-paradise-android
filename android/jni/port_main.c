@@ -1164,6 +1164,14 @@ static void build_paths(void) {
 
     /* Load launcher settings (Vulkan driver, DXVK backend, optional SD-card files_dir)
      * from <internalDataPath>/drivers/driver_config.txt before resolving paths. */
+    unsetenv("PORT_VK_DRIVER");
+    unsetenv("PORT_VK_DRIVER_DIR");
+    unsetenv("PORT_VK_DRIVER_LIB");
+    unsetenv("PORT_VK_DRIVER_NAME");
+    unsetenv("PORT_DXVK_D3D9");
+    /* Default to offline mode so EA Nation does not spam connection errors in the pause menu
+     * (users connecting to custom community servers can still set PORT_OFFLINE=0 in port.env). */
+    setenv("PORT_OFFLINE", "1", 0);
     char cfg_files_dir[PATH_MAX] = {0};
     if (in && *in) {
         char cfg_path[PATH_MAX];
@@ -1178,11 +1186,11 @@ static void build_paths(void) {
                     if (!eq) continue;
                     *eq = '\0';
                     const char *k = ln, *v = eq + 1;
-                    if (strcmp(k, "mode") == 0) setenv("PORT_VK_DRIVER", v, 0);
-                    else if (strcmp(k, "dir") == 0) setenv("PORT_VK_DRIVER_DIR", v, 0);
-                    else if (strcmp(k, "lib") == 0) setenv("PORT_VK_DRIVER_LIB", v, 0);
-                    else if (strcmp(k, "name") == 0) setenv("PORT_VK_DRIVER_NAME", v, 0);
-                    else if (strcmp(k, "dxvk") == 0 && v[0]) setenv("PORT_DXVK_D3D9", v, 0);
+                    if (strcmp(k, "mode") == 0) setenv("PORT_VK_DRIVER", v, 1);
+                    else if (strcmp(k, "dir") == 0) setenv("PORT_VK_DRIVER_DIR", v, 1);
+                    else if (strcmp(k, "lib") == 0) setenv("PORT_VK_DRIVER_LIB", v, 1);
+                    else if (strcmp(k, "name") == 0) setenv("PORT_VK_DRIVER_NAME", v, 1);
+                    else if (strcmp(k, "dxvk") == 0 && v[0]) setenv("PORT_DXVK_D3D9", v, 1);
                     else if (strcmp(k, "files_dir") == 0 && v[0] == '/')
                         snprintf(cfg_files_dir, sizeof(cfg_files_dir), "%s", v);
                 }
@@ -1192,7 +1200,7 @@ static void build_paths(void) {
         char cache_tmp[PATH_MAX];
         if (join_path(cache_tmp, sizeof(cache_tmp), in, "vk_driver_tmp") == 0) {
             mkdir_p(cache_tmp);
-            setenv("PORT_CACHE_DIR", cache_tmp, 0);
+            setenv("PORT_CACHE_DIR", cache_tmp, 1);
         }
     }
 
@@ -1432,28 +1440,11 @@ void android_main(struct android_app *app) {
         while (ALooper_pollOnce(heartbeat ? 0 : -1, NULL, &events,
                                 (void **)&source) >= 0) {
             if (source) source->process(app, source);
-            if (app->destroyRequested != 0 && g_game_in_process && !g_host.thread_done) {
-                /* The activity goes, the process and the game stay: keep the
-                 * log reader (the game blocks on a full log pipe otherwise)
-                 * and let a new activity attach its window (see above). */
-                LOGI("activity destroyed; the game keeps running in the process "
-                     "and waits for the next window");
-                return;
-            }
             if (app->destroyRequested != 0) {
-                LOGI("destroy requested; waiting for the game thread");
-                if (g_host.thread_started && !g_host.thread_done) {
-                    struct timespec ts = {0, 200 * 1000 * 1000};
-                    for (int i = 0; i < 10 && !g_host.thread_done; i++)
-                        nanosleep(&ts, NULL);
-                }
+                LOGI("activity destroyed; cleanly exiting :game process so launcher restarts fresh");
                 engine_term_display();
-                LOGI("host exit after %lld heartbeat frames (game thread %s, "
-                     "rc %d)", (long long)g_host.frames,
-                     g_host.thread_done ? "finished" : "still running",
-                     g_host.thread_rc);
-                drain_log_pipe(400);
-                return;
+                drain_log_pipe(200);
+                _exit(0);
             }
         }
         if (heartbeat) engine_draw_frame();
