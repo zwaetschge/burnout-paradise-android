@@ -48,8 +48,8 @@ API=29
 MIN_SDK=29
 TARGET_SDK=36
 PKG=dev.plum.burnoutport
-VERSION_CODE=3
-VERSION_NAME=0.2.0
+VERSION_CODE=4
+VERSION_NAME=0.2.1
 JOBS=6
 CLEAN=0
 WITH_STATIC=1
@@ -271,6 +271,18 @@ if [ "$WITH_DXVK" = 1 ]; then
     if [ -n "${DXVK_VK11_SO:-}" ] && [ -f "$DXVK_VK11_SO" ]; then
         log "packaging DXVK Vulkan 1.1 fallback: $(basename "$DXVK_VK11_SO")"
         cp -f "$DXVK_VK11_SO" "$LIBDIR/libdxvk_d3d9_vk11.so"
+    fi
+    if [ -n "${ADRENOTOOLS_HOOKS_DIR:-}" ] && [ -d "$ADRENOTOOLS_HOOKS_DIR" ]; then
+        for h in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do
+            if [ -f "$ADRENOTOOLS_HOOKS_DIR/$h" ]; then
+                log "packaging adrenotools hook: $h"
+                cp -f "$ADRENOTOOLS_HOOKS_DIR/$h" "$LIBDIR/$h"
+            fi
+        done
+    fi
+    if [ -n "${TURNIP_SO:-}" ] && [ -f "$TURNIP_SO" ]; then
+        log "packaging bundled Mesa Turnip: $(basename "$TURNIP_SO")"
+        cp -f "$TURNIP_SO" "$LIBDIR/libvulkan_turnip.so"
     fi
 else
     log "--no-dxvk: DXVK libraries not packaged"

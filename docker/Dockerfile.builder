@@ -13,7 +13,7 @@ ENV PCRECOMP_DIR=/opt/upstream/pcrecomp
 ENV PATH="${UB_VENV}/bin:${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin:${PATH}"
 
 RUN dpkg --add-architecture i386 && apt-get update && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates cabextract curl git glslang-tools libvulkan1 \
+    bash build-essential ca-certificates cabextract cmake curl git glslang-tools libvulkan1 \
     mesa-vulkan-drivers meson ninja-build openjdk-21-jdk-headless patch pkg-config \
     python3 python3-dev python3-venv unzip wine wine32:i386 wine64 xz-utils zip \
     && rm -rf /var/lib/apt/lists/*
@@ -57,6 +57,27 @@ RUN git clone --depth 1 --branch v3.1.1 --recurse-submodules --shallow-submodule
        -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false \
     && ninja -C /opt/build/dxvk-host install \
     && rm -rf /opt/build
+
+# Custom Vulkan driver loader: libadrenotools (BSD-2-Clause, 16 KiB aligned) + optional MIT Mesa Turnip
+RUN git clone --depth 1 --recursive https://github.com/bylaws/libadrenotools.git /opt/upstream/libadrenotools \
+    && cmake -S /opt/upstream/libadrenotools -B /opt/build/adrenotools -G Ninja \
+       -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake" \
+       -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+       -DCMAKE_BUILD_TYPE=Release \
+       -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384" \
+    && ninja -C /opt/build/adrenotools adrenotools main_hook file_redirect_hook gsl_alloc_hook hook_impl \
+    && mkdir -p /opt/adrenotools/lib /opt/adrenotools/hooks \
+    && cp -a /opt/upstream/libadrenotools/include /opt/adrenotools/include \
+    && cp "$(find /opt/build/adrenotools -name libadrenotools.a | head -n1)" /opt/adrenotools/lib/ \
+    && cp "$(find /opt/build/adrenotools -name liblinkernsbypass.a | head -n1)" /opt/adrenotools/lib/ \
+    && STRIP="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" \
+    && for h in libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so libhook_impl.so; do \
+         "$STRIP" --strip-unneeded -o "/opt/adrenotools/hooks/$h" "$(find /opt/build/adrenotools -name "$h" | head -n1)"; \
+       done \
+    && (curl -fsSL -o /tmp/turnip.zip "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8_Gmem.zip" \
+        && python3 -c 'import zipfile; z=zipfile.ZipFile("/tmp/turnip.zip"); n=[x for x in z.namelist() if x.endswith(".so")][0]; open("/opt/adrenotools/libvulkan_turnip.so","wb").write(z.read(n))' \
+        || echo "warning: could not fetch optional Turnip ZIP") \
+    && rm -rf /opt/build /tmp/turnip.zip
 
 # Wine NLS tables for the code-page functions on the device (Wine data, LGPL)
 RUN mkdir -p /opt/nls && for f in c_1252.nls sortdefault.nls; do \

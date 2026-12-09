@@ -22,6 +22,8 @@ ap.add_argument('--lazy', action='store_true', help='Clean-Room Lazy JIT build (
 ap.add_argument('--jit-lib', type=Path, default=None, help='Path to libubjit.a (required with --lazy)')
 ap.add_argument('--vkd3d-lib', type=Path, default=None, help='Path to libvkd3d-shader.a for on-device HLSL compilation')
 ap.add_argument('--vkd3d-include', type=Path, default=None, help='Path to vkd3d_shader.h include directory')
+ap.add_argument('--adrenotools-include', type=Path, default=None, help='Path to libadrenotools include/ directory')
+ap.add_argument('--adrenotools-libs', type=Path, nargs='*', default=[], help='Paths to libadrenotools.a and liblinkernsbypass.a')
 ap.add_argument('--dxvk-include', type=Path, required=True, help='DXVK source include/ directory')
 ap.add_argument('--dyn', type=Path, default=None, help='dynamic-code pack static_dyn.c (capture stage)')
 ap.add_argument('--out', type=Path, default=ROOT / 'work' / 'android-lib')
@@ -48,6 +50,8 @@ DX = args.dxvk_include.resolve()
 CXX_INC = ['-I', str(DX / 'native/windows'), '-I', str(DX / 'native'), '-I', str(DX / 'native/directx'), '-I', str(ROOT / 'runtime')]
 if args.vkd3d_include:
     CXX_INC += ['-I', str(args.vkd3d_include.resolve())]
+if args.adrenotools_include:
+    CXX_INC += ['-I', str(args.adrenotools_include.resolve())]
 if args.lazy:
     lifted = []
 else:
@@ -65,6 +69,8 @@ if args.lazy:
 cxx_defs = []
 if args.vkd3d_lib:
     cxx_defs.append('-DPORT_VKD3D_SHADER')
+if args.adrenotools_include and args.adrenotools_libs:
+    cxx_defs.append('-DPORT_ADRENOTOOLS')
 COMMON = ['-fPIC', '-fno-strict-aliasing', '-w', '-fvisibility=default']
 # The guest CPU state pointer lives in x28 for AOT lifted code; Lazy JIT passes cpu as arg0.
 CREG = [] if args.lazy else ['-ffixed-x28', '-DRECOMP_CPU_REG']
@@ -93,11 +99,16 @@ if bad: print('BUILD_FAILED', len(bad), bad[:10]); sys.exit(1)
 so = OUT / 'libburnout_static.so'
 (OUT / 'link.rsp').write_text('\n'.join(str(o) for o in objs))
 extra_libs = []
+extra_link_flags = []
 if args.lazy and args.jit_lib:
     extra_libs.append(str(args.jit_lib.resolve()))
 if args.vkd3d_lib:
     extra_libs.append(str(args.vkd3d_lib.resolve()))
+if args.adrenotools_libs:
+    extra_libs.extend(str(p.resolve()) for p in args.adrenotools_libs)
+    extra_link_flags.append('-Wl,--exclude-libs,libadrenotools.a:liblinkernsbypass.a')
 r = subprocess.run([str(CXX), '-shared', '-o', str(so), f'@{OUT / "link.rsp"}', *extra_libs,
+                    *extra_link_flags,
                     '-Wl,-z,max-page-size=16384', '-Wl,-z,common-page-size=16384',
                     '-Wl,--no-undefined', '-Wl,-Bsymbolic-functions',
                     '-static-libstdc++', '-llog', '-landroid', '-laaudio', '-lm', '-ldl'], capture_output=True, text=True)

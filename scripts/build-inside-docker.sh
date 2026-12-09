@@ -99,14 +99,21 @@ fi
 if want lib; then
   log "ARM64 static image"
   DYNARG=(); [ -f "$DYN" ] && DYNARG=(--dyn "$DYN")
-  $PY "$SRC/scripts/lib/build-android-lib.py" --gen "$GEN" --dxvk-include "$DXVK_INC" "${DYNARG[@]}" \
+  ADRENO_ARGS=()
+  if [ -d /opt/adrenotools/include ] && [ -f /opt/adrenotools/lib/libadrenotools.a ] && [ -f /opt/adrenotools/lib/liblinkernsbypass.a ]; then
+    ADRENO_ARGS=(--adrenotools-include /opt/adrenotools/include --adrenotools-libs /opt/adrenotools/lib/libadrenotools.a /opt/adrenotools/lib/liblinkernsbypass.a)
+  fi
+  $PY "$SRC/scripts/lib/build-android-lib.py" --gen "$GEN" --dxvk-include "$DXVK_INC" "${DYNARG[@]}" "${ADRENO_ARGS[@]}" \
       --out "$WORK/android-lib" -j "$JOBS"
 fi
 
 if want apk; then
   log "APK"
   KEYDIR="$WORK/apk-keys"; mkdir -p "$KEYDIR"
-  APK_OUT_DIR="$WORK/apk" DXVK_LIB_DIR=/opt/dxvk-android/lib PYTHON="$PY" \
+  HOOKS_DIR=""; [ -d /opt/adrenotools/hooks ] && HOOKS_DIR=/opt/adrenotools/hooks
+  TURNIP=""; [ -f /opt/adrenotools/libvulkan_turnip.so ] && TURNIP=/opt/adrenotools/libvulkan_turnip.so
+  APK_OUT_DIR="$WORK/apk" DXVK_LIB_DIR=/opt/dxvk-android/lib \
+      ADRENOTOOLS_HOOKS_DIR="$HOOKS_DIR" TURNIP_SO="$TURNIP" PYTHON="$PY" \
       bash "$SRC/tools/build_apk.sh" --static-so "$WORK/android-lib/libburnout_static.so"
   APK="$(ls -1t "$WORK"/apk/*.apk | head -1)"
   VERSION="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$SRC/android/AndroidManifest.xml")"

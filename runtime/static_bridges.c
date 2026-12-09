@@ -1139,6 +1139,8 @@ static const StaticBridge g_static[] = {
     /* --- A6 sync objects (gso_exports[]) --- */
     B("kernel32.dll", "CreateEventA", 16, sb_create_event),
     B("kernel32.dll", "CreateEventW", 16, sb_create_event_w),
+    B("kernel32.dll", "OpenEventA", 12, sb_open_mutex),
+    B("kernel32.dll", "OpenEventW", 12, sb_open_mutex),
     B("kernel32.dll", "SetEvent", 4, sb_set_event),
     B("kernel32.dll", "ResetEvent", 4, sb_reset_event),
     B("kernel32.dll", "CreateMutexA", 12, sb_create_mutex),

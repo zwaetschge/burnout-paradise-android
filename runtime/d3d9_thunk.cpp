@@ -1090,8 +1090,14 @@ int S_IndexBufferLock(const uint32_t *a, uint32_t *r) { return buffer_lock<IDire
 int S_IndexBufferUnlock(const uint32_t *a, uint32_t *r) { return buffer_unlock<IDirect3DIndexBuffer9>(a, r); }
 
 // --------------------------------------------------------------------- DXVK
+extern "C" void port_load_custom_vulkan_driver(void);
+extern "C" void *port_vulkan_custom_gipa(void);
+extern "C" uint32_t port_vulkan_active_api_version(void);
+extern "C" const char *port_vulkan_driver_summary(void);
+
 typedef IDirect3D9 *(WINAPI *Direct3DCreate9Fn)(UINT);
 typedef void (*SetDisplayMetricsFn)(uint32_t, uint32_t, uint32_t, uint32_t);
+typedef void (*SetVulkanProcFn)(void *);
 Direct3DCreate9Fn g_create9;
 SetDisplayMetricsFn g_set_metrics;
 std::once_flag g_load_once;
@@ -1162,6 +1168,15 @@ static bool load_dxvk_lib(const char *name) {
     // Use RTLD_LOCAL so DXVK 3.1.1 and DXVK 1.9.2b symbols never collide if we fall back.
     void *library = dlopen(name, RTLD_NOW | RTLD_LOCAL);
     if (!library) { LOGF("D3D9T cannot load %s: %s", name, dlerror()); return false; }
+    if (void *custom_gipa = port_vulkan_custom_gipa()) {
+        auto set_vk = (SetVulkanProcFn)dlsym(library, "dxvk_android_set_vulkan_proc");
+        if (set_vk) {
+            set_vk(custom_gipa);
+            LOGF("D3D9T injected custom Vulkan loader into %s", name);
+        } else {
+            LOGF("D3D9T warning: %s does not export dxvk_android_set_vulkan_proc", name);
+        }
+    }
     auto fn = (Direct3DCreate9Fn)dlsym(library, "Direct3DCreate9");
     if (!fn) { LOGF("D3D9T %s has no Direct3DCreate9: %s", name, dlerror()); dlclose(library); return false; }
     g_create9 = fn;
@@ -1189,12 +1204,15 @@ void load_dxvk() {
             setenv("DXVK_STATE_CACHE", "0", 1);
         }
     }
+    port_load_custom_vulkan_driver();
+    LOGF("D3D9T %s", port_vulkan_driver_summary());
     const char *override_name = getenv("PORT_DXVK_D3D9");
     if (override_name && override_name[0]) {
         load_dxvk_lib(override_name);
         return;
     }
-    uint32_t vk_api = probe_vulkan_device_api_version();
+    uint32_t vk_api = port_vulkan_active_api_version();
+    if (!vk_api) vk_api = probe_vulkan_device_api_version();
     LOGF("D3D9T Vulkan physical device API version: %u.%u.%u (0x%08x)",
          (vk_api >> 22) & 0x7fu, (vk_api >> 12) & 0x3ffu, vk_api & 0xfffu, vk_api);
     const uint32_t kVk13 = (1u << 22) | (3u << 12);

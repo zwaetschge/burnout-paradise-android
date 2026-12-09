@@ -1161,7 +1161,44 @@ static void build_paths(void) {
         ext = g_host.app->activity->externalDataPath;
         in = g_host.app->activity->internalDataPath;
     }
-    if (ext && *ext) {
+
+    /* Load launcher settings (Vulkan driver, DXVK backend, optional SD-card files_dir)
+     * from <internalDataPath>/drivers/driver_config.txt before resolving paths. */
+    char cfg_files_dir[PATH_MAX] = {0};
+    if (in && *in) {
+        char cfg_path[PATH_MAX];
+        if (join_path(cfg_path, sizeof(cfg_path), in, "drivers/driver_config.txt") == 0) {
+            FILE *cf = fopen(cfg_path, "re");
+            if (cf) {
+                char ln[PATH_MAX + 64];
+                while (fgets(ln, sizeof(ln), cf)) {
+                    size_t len = strlen(ln);
+                    while (len > 0 && (ln[len - 1] == '\n' || ln[len - 1] == '\r')) ln[--len] = '\0';
+                    char *eq = strchr(ln, '=');
+                    if (!eq) continue;
+                    *eq = '\0';
+                    const char *k = ln, *v = eq + 1;
+                    if (strcmp(k, "mode") == 0) setenv("PORT_VK_DRIVER", v, 0);
+                    else if (strcmp(k, "dir") == 0) setenv("PORT_VK_DRIVER_DIR", v, 0);
+                    else if (strcmp(k, "lib") == 0) setenv("PORT_VK_DRIVER_LIB", v, 0);
+                    else if (strcmp(k, "name") == 0) setenv("PORT_VK_DRIVER_NAME", v, 0);
+                    else if (strcmp(k, "dxvk") == 0 && v[0]) setenv("PORT_DXVK_D3D9", v, 0);
+                    else if (strcmp(k, "files_dir") == 0 && v[0] == '/')
+                        snprintf(cfg_files_dir, sizeof(cfg_files_dir), "%s", v);
+                }
+                fclose(cf);
+            }
+        }
+        char cache_tmp[PATH_MAX];
+        if (join_path(cache_tmp, sizeof(cache_tmp), in, "vk_driver_tmp") == 0) {
+            mkdir_p(cache_tmp);
+            setenv("PORT_CACHE_DIR", cache_tmp, 0);
+        }
+    }
+
+    if (cfg_files_dir[0]) {
+        snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", cfg_files_dir);
+    } else if (ext && *ext) {
         snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", ext);
     } else {
         snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", FILES_FALLBACK);
@@ -1346,8 +1383,10 @@ void android_main(struct android_app *app) {
              "running, only the new window is attached", getpid());
     } else {
         build_paths();
-        probe_guest_address_space();
         redirect_streams_to_logcat();
+        fprintf(stderr, "PORT_HOST start pid=%d sdk=%d files_dir=%s game_root=%s user_root=%s\n",
+                getpid(), android_get_device_api_level(), g_host.files_dir, g_host.game_root, g_host.user_root);
+        probe_guest_address_space();
     }
 
     ANativeActivity_setWindowFlags(app->activity,
@@ -1359,6 +1398,7 @@ void android_main(struct android_app *app) {
     char lib_dir[PATH_MAX] = {0};
     if (discover_lib_dir(lib_dir, sizeof(lib_dir))) {
         LOGI("native lib dir: %s", lib_dir);
+        setenv("PORT_LIB_DIR", lib_dir, 1);
     } else {
         LOGW("native lib dir unknown; relying on the default dlopen search path");
     }
@@ -1366,6 +1406,7 @@ void android_main(struct android_app *app) {
     if (reattach) {
         /* image, API and game thread are already there */
     } else if (!(g_host.image = open_static_image(lib_dir))) {
+        fprintf(stderr, "PORT_HOST FATAL: open_static_image(%s) failed (lib_dir=%s)\n", STATIC_LIB_NAME, lib_dir);
         LOGI("static image missing: %s not present in the app lib dir (%s); "
              "running the EGL shell only", STATIC_LIB_NAME,
              lib_dir[0] ? lib_dir : "unknown");

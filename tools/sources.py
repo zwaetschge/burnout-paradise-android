@@ -7,5 +7,5 @@ RUNTIME = ['guest_memory.c', 'guest_handles.c', 'guest_locale.c', 'guest_path_ma
 OWN = ['static_entry.c', 'static_recomp_state.c', 'static_host_main.c', 'static_bridges.c', 'static_threads.c', 'static_heap.c', 'port_prof.c']
 ANDROID_EXTRA = ['static_cpuid.c', 'guest_cpuid.c', 'static_boot.c', 'static_overlay_stub.c', 'guest_rdtsc.c', 'static_hot.c', 'android_audio_out.c']
 HOST_EXTRA = ['static_cpuid.c', 'guest_cpuid.c', 'static_boot.c', 'static_overlay_stub.c', 'guest_rdtsc.c', 'static_hot.c']
-CXX = ['d3d9_thunk.cpp', 'd3dx_thunk.cpp', 'dsound_thunk.cpp']
+CXX = ['d3d9_thunk.cpp', 'd3dx_thunk.cpp', 'dsound_thunk.cpp', 'vk_driver.cpp']
 DEFINES = ['WITH_ENVIRONMENT_COPIES', 'WITH_GUEST_APISETS', 'WITH_GUEST_CASE_MAP', 'WITH_GUEST_CHARACTER_TYPES', 'WITH_GUEST_CLOCK', 'WITH_GUEST_CONDITION', 'WITH_GUEST_CRITICAL', 'WITH_GUEST_ENVIRONMENT', 'WITH_GUEST_FEATURES', 'WITH_GUEST_FILETIME', 'WITH_GUEST_FLS', 'WITH_GUEST_IDENTITY', 'WITH_GUEST_LOCALE', 'WITH_GUEST_PEB', 'WITH_GUEST_SLIST', 'WITH_GUEST_TLS', 'WITH_GUEST_WINSOCK', 'WITH_LOCAL_HEAP', 'WITH_POINTER_CODEC', 'WITH_PROCESS_HEAP', 'WITH_PROCESS_PARAMETERS', 'WITH_REFERENCE_VIEWS', 'WITH_SHARED_USER_DATA', 'WITH_SHIM_LOADER', 'WITH_STARTUP_INFO', 'WITH_THREAD_TIMES', 'RECOMP_MEM_BASE=0x3000000000ull', 'RECOMP_LOCAL_REGS']
