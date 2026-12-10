@@ -69,4 +69,10 @@
     <string name="saves_export_failed">Spielstand-Export fehlgeschlagen: %1$s</string>
     <string name="saves_imported">Spielstände importiert: %1$d Dateien wiederhergestellt.</string>
     <string name="saves_import_failed">Spielstand-Import fehlgeschlagen: %1$s</string>
+    <string name="pad_gas">GAS</string>
+    <string name="pad_brake">BREMSE</string>
+    <string name="pad_boost">BOOST</string>
+    <string name="pad_handbrake">DRIFT</string>
+    <string name="pad_map">KARTE</string>
+    <string name="pad_cam">KAM</string>
 </resources>

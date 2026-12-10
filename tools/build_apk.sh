@@ -48,8 +48,10 @@ API=29
 MIN_SDK=29
 TARGET_SDK=36
 PKG=dev.plum.burnoutport
-VERSION_CODE=7
-VERSION_NAME=0.2.7
+VERSION_CODE="$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' "$APP_DIR/AndroidManifest.xml" | head -n1)"
+VERSION_NAME="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP_DIR/AndroidManifest.xml" | head -n1)"
+: "${VERSION_CODE:=13}"
+: "${VERSION_NAME:=0.2.10}"
 JOBS=6
 CLEAN=0
 WITH_STATIC=1

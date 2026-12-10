@@ -777,7 +777,7 @@ public class LauncherActivity extends Activity {
         extractBundledNls();
         writeRuntimeConfig();
         appendLauncherLog("startGame driver=" + driverMode() + " dxvk=" + dxvkMode() + " filesDir=" + filesDir().getAbsolutePath());
-        startActivity(new Intent(this, NativeActivity.class));
+        startActivity(new Intent(this, GameActivity.class));
     }
 
     private void pickFolder() {

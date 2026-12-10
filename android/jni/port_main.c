@@ -30,6 +30,7 @@
 #include <android/keycodes.h>
 #include <android/looper.h>
 #include <android/window.h>
+#include <jni.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -616,7 +617,10 @@ static int post_input(uint32_t type, uint32_t x, uint32_t y, uint32_t code) {
     return -1;
 }
 
-static void push_gamepad_state(void) {
+static pthread_mutex_t g_pad_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_touch_pad_logged = 0;
+
+static void push_gamepad_state_locked(void) {
     if (!g_host.api.set_gamepad_state) return;
     port_gamepad_state st = g_host.pad;
     st.abi_version = PORT_HOST_API_ABI;
@@ -624,6 +628,53 @@ static void push_gamepad_state(void) {
     st.axis_count = PORT_AXIS_COUNT;
     int rc = g_host.api.set_gamepad_state(&st);
     if (rc != 0) LOGW("port_set_gamepad_state -> %d", rc);
+}
+
+static void push_gamepad_state(void) {
+    pthread_mutex_lock(&g_pad_lock);
+    push_gamepad_state_locked();
+    pthread_mutex_unlock(&g_pad_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_plum_burnoutport_GameActivity_nativeSetTouchPad(
+        JNIEnv *env, jclass clazz,
+        jint buttons, jfloat lt, jfloat rt, jfloat lx, jfloat ly) {
+    (void)env;
+    (void)clazz;
+    pthread_mutex_lock(&g_pad_lock);
+    g_host.pad_connected = 1;
+    g_host.pad.buttons = (uint32_t)buttons;
+    g_host.pad.dpad = (uint32_t)buttons & 0x0Fu;
+    g_host.pad.axis[PORT_AXIS_LEFT_X] = lx;
+    g_host.pad.axis[PORT_AXIS_LEFT_Y] = ly;
+    g_host.pad.axis[PORT_AXIS_RIGHT_X] = 0.0f;
+    g_host.pad.axis[PORT_AXIS_RIGHT_Y] = 0.0f;
+    g_host.pad.axis[PORT_AXIS_LEFT_TRIGGER] = lt;
+    g_host.pad.axis[PORT_AXIS_RIGHT_TRIGGER] = rt;
+    g_host.pad.axis[PORT_AXIS_HAT_X] =
+        ((buttons & (1 << PORT_PAD_DPAD_RIGHT)) ? 1.0f : 0.0f) -
+        ((buttons & (1 << PORT_PAD_DPAD_LEFT)) ? 1.0f : 0.0f);
+    g_host.pad.axis[PORT_AXIS_HAT_Y] =
+        ((buttons & (1 << PORT_PAD_DPAD_DOWN)) ? 1.0f : 0.0f) -
+        ((buttons & (1 << PORT_PAD_DPAD_UP)) ? 1.0f : 0.0f);
+    if (!g_touch_pad_logged) {
+        g_touch_pad_logged = 1;
+        LOGI("multi-touch racing gamepad active (set_gamepad_state=%s)",
+             g_host.api.set_gamepad_state ? "ready" : "pending");
+    }
+    push_gamepad_state_locked();
+    pthread_mutex_unlock(&g_pad_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_plum_burnoutport_GameActivity_nativePostTouch(
+        JNIEnv *env, jclass clazz, jint type, jint x, jint y) {
+    (void)env;
+    (void)clazz;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    post_input((uint32_t)type, (uint32_t)x, (uint32_t)y, 0);
 }
 
 static void pad_set_button(int bit, int down) {

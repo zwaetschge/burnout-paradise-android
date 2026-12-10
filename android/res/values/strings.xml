@@ -69,4 +69,10 @@
     <string name="saves_export_failed">Save export failed: %1$s</string>
     <string name="saves_imported">Saves imported: %1$d files restored.</string>
     <string name="saves_import_failed">Save import failed: %1$s</string>
+    <string name="pad_gas">GAS</string>
+    <string name="pad_brake">BRAKE</string>
+    <string name="pad_boost">BOOST</string>
+    <string name="pad_handbrake">DRIFT</string>
+    <string name="pad_map">MAP</string>
+    <string name="pad_cam">CAM</string>
 </resources>
