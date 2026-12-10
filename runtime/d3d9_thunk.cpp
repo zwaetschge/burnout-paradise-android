@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,7 +71,8 @@ int d3d9t_target_res_height() {
     if (cached < 0) {
         const char *e = getenv("PORT_RES_HEIGHT");
         int v = (e && e[0]) ? atoi(e) : 0;
-        cached = (v >= 360 && v <= 2160) ? v : 0;
+        if (v > 0 && v < 600) v = 600; /* Burnout Paradise crashes below 800x600 */
+        cached = (v >= 600 && v <= 2160) ? v : 0;
     }
     return cached;
 }
@@ -83,8 +85,8 @@ void compute_display_size(int raw_w, int raw_h, uint32_t *out_w, uint32_t *out_h
         double ratio = (double)w / (double)h;
         uint32_t sh = ((uint32_t)target_h + 1u) & ~1u;
         uint32_t sw = ((uint32_t)(ratio * (double)sh + 0.5) + 3u) & ~3u;
-        if (sw < 640u) sw = 640u;
-        if (sh < 360u) sh = 360u;
+        if (sw < 800u) sw = 800u;
+        if (sh < 600u) sh = 600u;
         w = sw;
         h = sh;
     }
@@ -1150,6 +1152,45 @@ void frame_presented(IDirect3DDevice9 *device, HRESULT hr) {
     }
     if (f.dump_dir && g_drawlog.frame >= 0 && (long long)f.frames == g_drawlog.frame && device) dump_backbuffer(device);
     double now = now_seconds();
+#ifdef __ANDROID__
+    // Android ADPF (API 31+): tell the EAS/schedutil governor our 60 Hz frame budget
+    // and actual CPU work duration so prime cores boost to full frequency instead of
+    // idling below 3 GHz on Snapdragon 8 Elite / HyperOS.
+    {
+        using adpf_get_mgr_t = void *(*)();
+        using adpf_create_t  = void *(*)(void *, const int32_t *, size_t, int64_t);
+        using adpf_report_t  = int (*)(void *, int64_t);
+        static bool adpf_inited = false;
+        static void *adpf_sess = nullptr;
+        static adpf_report_t adpf_report = nullptr;
+        static double adpf_last = 0.0;
+        if (!adpf_inited) {
+            adpf_inited = true;
+            const char *e = getenv("PORT_ADPF");
+            if (!e || *e != '0') {
+                void *lib = dlopen("libandroid.so", RTLD_NOW);
+                if (lib) {
+                    auto get_mgr = (adpf_get_mgr_t)dlsym(lib, "APerformanceHint_getManager");
+                    auto create  = (adpf_create_t)dlsym(lib, "APerformanceHint_createSession");
+                    adpf_report  = (adpf_report_t)dlsym(lib, "APerformanceHint_reportActualWorkDuration");
+                    if (get_mgr && create && adpf_report) {
+                        void *mgr = get_mgr();
+                        int32_t tid = (int32_t)syscall(SYS_gettid);
+                        int64_t target_ns = (int64_t)(1e9 / (double)(port_sim_hz > 0 ? port_sim_hz : 60));
+                        adpf_sess = mgr ? create(mgr, &tid, 1, target_ns) : nullptr;
+                        LOGF("D3D9T adpf: performance hint session %s (tid=%d target=%.2fms)",
+                             adpf_sess ? "open" : "refused", (int)tid, target_ns / 1e6);
+                    }
+                }
+            }
+            adpf_last = now;
+        } else if (adpf_sess && adpf_report) {
+            int64_t work_ns = (int64_t)((now - adpf_last) * 1e9);
+            if (work_ns > 1000000 && work_ns < 500000000) adpf_report(adpf_sess, work_ns);
+            adpf_last = now;
+        }
+    }
+#endif
     if (!f.frames) { f.window_start = now; LOGF("D3D9T first Present hr=0x%08X", (unsigned)hr); }
     f.frames++; f.window_frames++;
     if (now - f.window_start >= 5.0) {
@@ -1818,23 +1859,23 @@ extern "C" int d3d9t_call(uint32_t trap, const uint32_t *args, uint32_t *eax) {
         return -1;
     }
     const Method &method = g_interfaces[iface].methods[slot];
-    uint64_t number = g_calls.fetch_add(1) + 1;
+    uint64_t number = g_calls.fetch_add(1, std::memory_order_relaxed) + 1;
     if (!method.fn) {
         snprintf(g_stop_text, sizeof g_stop_text, "%s::%s: not implemented", g_interfaces[iface].name, method.name);
         t_stop = g_stop_text;
         return -1;
     }
     t_stop = "";
-    const char *activity = port_act_enter(method.name);
     int rc;
     if (port_stats_active()) {
+        const char *activity = port_act_enter(method.name);
         double t0 = now_seconds();
         rc = method.fn(args, eax);
         port_bridge_stat(method.name, (uint64_t)((now_seconds() - t0) * 1e9));
+        port_act_leave(activity);
     } else {
         rc = method.fn(args, eax);
     }
-    port_act_leave(activity);
     if (g_drawlog.frame >= 0 && (long long)g_frames.frames == g_drawlog.frame && iface == IF_IDirect3DDevice9 && !strncmp(method.name, "Draw", 4)) {
         IDirect3DDevice9 *device = (IDirect3DDevice9 *)host_of(args[0]);
         if (device) drawlog(device, method.name, args);

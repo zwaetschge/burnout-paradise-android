@@ -79,7 +79,7 @@
     <string name="res_opt_native">Nativ</string>
     <string name="res_opt_900p">900p</string>
     <string name="res_opt_720p">720p</string>
-    <string name="res_opt_540p">540p (Schnell)</string>
+    <string name="res_opt_600p">600p (Schnell)</string>
     <string name="btn_graphics_preset">Grafik: %1$s</string>
     <string name="gfx_opt_ingame">Im Spiel</string>
     <string name="gfx_opt_low">Niedrig (Schnell)</string>

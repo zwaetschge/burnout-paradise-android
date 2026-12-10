@@ -125,7 +125,8 @@ public class LauncherActivity extends Activity {
 
     private String resMode() {
         String m = prefs.getString("res", "native");
-        if (!"900".equals(m) && !"720".equals(m) && !"540".equals(m)) return "native";
+        if ("540".equals(m)) return "600";
+        if (!"900".equals(m) && !"720".equals(m) && !"600".equals(m)) return "native";
         return m;
     }
 
@@ -133,7 +134,7 @@ public class LauncherActivity extends Activity {
         String m = resMode();
         if ("900".equals(m)) return 900;
         if ("720".equals(m)) return 720;
-        if ("540".equals(m)) return 540;
+        if ("600".equals(m)) return 600;
         return 0;
     }
 
@@ -487,7 +488,7 @@ public class LauncherActivity extends Activity {
 
     private void cycleResMode() {
         String cur = resMode();
-        String next = "native".equals(cur) ? "900" : ("900".equals(cur) ? "720" : ("720".equals(cur) ? "540" : "native"));
+        String next = "native".equals(cur) ? "900" : ("900".equals(cur) ? "720" : ("720".equals(cur) ? "600" : "native"));
         prefs.edit().putString("res", next).apply();
         writeRuntimeConfig();
         appendLauncherLog("res changed -> " + next);
@@ -515,7 +516,7 @@ public class LauncherActivity extends Activity {
         String rm = resMode();
         String rLabel = "900".equals(rm) ? getString(R.string.res_opt_900p)
                 : ("720".equals(rm) ? getString(R.string.res_opt_720p)
-                : ("540".equals(rm) ? getString(R.string.res_opt_540p) : getString(R.string.res_opt_native)));
+                : ("600".equals(rm) ? getString(R.string.res_opt_600p) : getString(R.string.res_opt_native)));
         resBtn.setText(getString(R.string.btn_resolution, rLabel));
 
         String gm = gfxMode();
@@ -580,11 +581,11 @@ public class LauncherActivity extends Activity {
             int rawW = Math.max(dm.widthPixels, dm.heightPixels);
             int rawH = Math.min(dm.widthPixels, dm.heightPixels);
             if (rawW <= 0 || rawH <= 0) { rawW = 1920; rawH = 1080; }
-            int sh = Math.min(rawH, targetH);
+            int sh = Math.max(600, Math.min(rawH, targetH));
             sh = (sh + 1) & ~1;
             int sw = ((int) Math.round((double) rawW * sh / (double) rawH) + 3) & ~3;
-            if (sw < 640) sw = 640;
-            if (sh < 360) sh = 360;
+            if (sw < 800) sw = 800;
+            if (sh < 600) sh = 600;
             java.util.LinkedHashMap<String, String> disp = sections.computeIfAbsent("Display", k -> new java.util.LinkedHashMap<>());
             disp.put("Width", String.valueOf(sw));
             disp.put("Height", String.valueOf(sh));
