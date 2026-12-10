@@ -328,6 +328,8 @@ static int create_file(GuestMemory *m,uint32_t teb,GuestFileApi *api,uint32_t na
     if(flags&~GFA_FLAGS_ALLOWED)return GM_UNSUPPORTED;
     if(disposition<1 || disposition>5)return GM_UNSUPPORTED;
     if(disposition!=3 && !(access&0x40000000u)){
+        static int l0=0;
+        if(l0<16){ l0++; fprintf(stderr,"PORT_FILE_ERR CreateFile(acc=0x%x disp=%u) -> ERROR_ACCESS_DENIED (why=no_write_access)\n",access,disposition); }
         *result=GFA_INVALID_HANDLE_VALUE;
         return last_error(m,teb,GFA_ERROR_ACCESS_DENIED);
     }
@@ -336,10 +338,18 @@ static int create_file(GuestMemory *m,uint32_t teb,GuestFileApi *api,uint32_t na
     uint32_t mode=(disposition==3||disposition==5)?GPM_MODE_READ:GPM_MODE_WRITE;
     int rc=resolve(m,api,name,wide,mode,host,&error);
     if(rc)return rc;
-    if(error){ *result=GFA_INVALID_HANDLE_VALUE; return last_error(m,teb,error); }
+    if(error){
+        if(error==GFA_ERROR_ACCESS_DENIED){
+            static int l1=0;
+            if(l1<16){ l1++; fprintf(stderr,"PORT_FILE_ERR CreateFile(acc=0x%x disp=%u) -> ERROR_ACCESS_DENIED (why=resolve)\n",access,disposition); }
+        }
+        *result=GFA_INVALID_HANDLE_VALUE; return last_error(m,teb,error);
+    }
     struct stat st;
     int exists=stat(host,&st)==0;
     if(exists && S_ISDIR(st.st_mode)){
+        static int l2=0;
+        if(l2<16){ l2++; fprintf(stderr,"PORT_FILE_ERR CreateFile(host='%s' acc=0x%x disp=%u) -> ERROR_ACCESS_DENIED (why=is_dir)\n",host,access,disposition); }
         *result=GFA_INVALID_HANDLE_VALUE;
         return last_error(m,teb,GFA_ERROR_ACCESS_DENIED);
     }
@@ -357,9 +367,21 @@ static int create_file(GuestMemory *m,uint32_t teb,GuestFileApi *api,uint32_t na
     }
     if(error){ *result=GFA_INVALID_HANDLE_VALUE; return last_error(m,teb,error); }
     int fd=open(host,oflags,0666);
+    if(fd<0 && errno==EACCES && exists && (oflags&(O_RDWR|O_WRONLY))){
+        (void)chmod(host,0666);
+        fd=open(host,oflags,0666);
+        if(fd<0 && errno==EACCES && disposition==3 && (oflags&O_RDWR))
+            fd=open(host,O_RDONLY,0666);
+    }
     if(fd<0){
+        int saved_errno=errno;
+        uint32_t werr=io_error(saved_errno,1);
+        if(werr==GFA_ERROR_ACCESS_DENIED){
+            static int l3=0;
+            if(l3<16){ l3++; fprintf(stderr,"PORT_FILE_ERR CreateFile(host='%s' acc=0x%x disp=%u oflags=0x%x) -> ERROR_ACCESS_DENIED (why=open errno=%d)\n",host,access,disposition,oflags,saved_errno); }
+        }
         *result=GFA_INVALID_HANDLE_VALUE;
-        return last_error(m,teb,io_error(errno,1));
+        return last_error(m,teb,werr);
     }
     GfaFile *file=calloc(1,sizeof(*file));
     if(!file){

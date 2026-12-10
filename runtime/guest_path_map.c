@@ -225,27 +225,30 @@ static GpmCacheEntry *cache_slot(GuestPathMap *m,const char *key){
     return &m->cache[h];
 }
 
-static int resolve_host(GuestPathMap *m,const char *host,uint32_t mode,
-                        char *out,uint32_t capacity){
+static int resolve_host_under(GuestPathMap *m,const char *root,const char *rel,
+                              uint32_t mode,char *out,uint32_t capacity){
+    size_t rlen=strlen(root);
+    if(!rlen || root[0]!='/' || rlen+1>capacity)return GPM_TOO_LONG;
+    while(rlen>1 && root[rlen-1]=='/')rlen--;
+    memcpy(out,root,rlen);
+    out[rlen]=0;
+    uint32_t len=(uint32_t)rlen;
+
     char copy[GPM_MAX_HOST];
-    size_t n=strlen(host);
+    size_t n=strlen(rel);
     if(n>=sizeof(copy))return GPM_TOO_LONG;
-    memcpy(copy,host,n+1);
-    if(copy[0]!='/')return GPM_INVALID;
+    memcpy(copy,rel,n+1);
     const char *comp[GPM_MAX_COMPONENTS];
     uint32_t count=0;
     char *p=copy;
     while(*p){
-        while(*p=='/')p++;
+        while(*p=='/' || *p=='\\')p++;
         if(!*p)break;
         if(count>=GPM_MAX_COMPONENTS)return GPM_TOO_LONG;
         comp[count++]=p;
-        while(*p && *p!='/')p++;
+        while(*p && *p!='/' && *p!='\\')p++;
         if(*p)*p++=0;
     }
-    if(capacity<2)return GPM_TOO_LONG;
-    uint32_t len=0;
-    out[0]=0;
     for(uint32_t k=0;k<count;k++){
         int last=(k+1==count);
         char name[GPM_MAX_NAME];
@@ -253,12 +256,9 @@ static int resolve_host(GuestPathMap *m,const char *host,uint32_t mode,
         if(nl>=sizeof(name))return GPM_TOO_LONG;
         memcpy(name,comp[k],nl+1);
         char dir[GPM_MAX_HOST];
-        if(!len){ dir[0]='/'; dir[1]=0; }
-        else{
-            if(len+1>sizeof(dir))return GPM_TOO_LONG;
-            memcpy(dir,out,len);
-            dir[len]=0;
-        }
+        if(len+1>sizeof(dir))return GPM_TOO_LONG;
+        memcpy(dir,out,len);
+        dir[len]=0;
         char candidate[GPM_MAX_HOST];
         struct stat st;
         memset(&st,0,sizeof(st));
@@ -299,7 +299,14 @@ static int resolve_host(GuestPathMap *m,const char *host,uint32_t mode,
                             memcpy(e->key,key,strlen(key)+1);
                             memcpy(e->name,name,strlen(name)+1);
                         }
-                    }else if(rc!=GPM_NOT_FOUND)return rc;
+                    }else if(rc!=GPM_NOT_FOUND){
+                        static int perm_logs=0;
+                        if(rc==GPM_ACCESS && perm_logs<8){
+                            perm_logs++;
+                            fprintf(stderr,"PORT_PATH_ERR scan_dir('%s', '%s') -> GPM_ACCESS (errno=%d)\n",dir,name,errno);
+                        }
+                        return rc;
+                    }
                 }
             }
         }
@@ -311,10 +318,6 @@ static int resolve_host(GuestPathMap *m,const char *host,uint32_t mode,
         out[len++]='/';
         memcpy(out+len,name,nl+1);
         len+=(uint32_t)nl;
-    }
-    if(!count){
-        if(capacity<2)return GPM_TOO_LONG;
-        out[0]='/'; out[1]=0;
     }
     return GPM_OK;
 }
@@ -340,15 +343,7 @@ static int resolve_mod(GuestPathMap *m,const char *guest_utf8,char *out,uint32_t
     for(size_t j=0;j<n;j++)
         if(!canon[j] || lower((unsigned char)canon[j])!=lower((unsigned char)root[j]))return GPM_NOT_FOUND;
     if(canon[n]!='\\')return GPM_NOT_FOUND;
-    char host[GPM_MAX_HOST];
-    int len=snprintf(host,sizeof(host),"%s",m->mod_root);
-    if(len<0 || (size_t)len>=sizeof(host))return GPM_TOO_LONG;
-    for(const char *p=canon+n;*p;p++){
-        if((size_t)len+2>=sizeof(host))return GPM_TOO_LONG;
-        host[len++]=(*p=='\\') ? '/' : *p;
-    }
-    host[len]=0;
-    return resolve_host(m,host,GPM_MODE_READ,out,capacity);
+    return resolve_host_under(m,m->mod_root,canon+n,GPM_MODE_READ,out,capacity);
 }
 
 int gpm_resolve(GuestPathMap *m,const char *guest_utf8,uint32_t mode,
@@ -362,11 +357,17 @@ int gpm_resolve(GuestPathMap *m,const char *guest_utf8,uint32_t mode,
         if(trace)fprintf(stderr,"PORT_FILE mod %s -> %s\n",guest_utf8,out);
         return GPM_OK;
     }
-    char host[GPM_MAX_HOST];
-    int rc=gpm_map(m,guest_utf8,host,sizeof(host));
+    char canon[GPM_MAX_PATH];
+    int rc=gpm_normalize(guest_utf8,canon,sizeof(canon));
     if(rc)return rc;
-    rc=resolve_host(m,host,mode,out,capacity);
+    const GpmMapping *map=NULL;
+    const char *rest=NULL;
+    rc=map_prefix(m,canon,&map,&rest);
+    if(rc)return rc;
+    /* Start directly at map->host so Android 11-17 restricted ancestor dirs
+     * (/data/user, /storage/emulated/0/Android/data) are never stat/opendir'd. */
+    rc=resolve_host_under(m,map->host,rest,mode,out,capacity);
     if(trace)fprintf(stderr,"PORT_FILE %s %s -> %s (%d)\n",mode==GPM_MODE_READ?"read":mode==GPM_MODE_WRITE?"write":"dir",
-                     guest_utf8,rc==GPM_OK?out:host,rc);
+                     guest_utf8,rc==GPM_OK?out:map->host,rc);
     return rc;
 }
