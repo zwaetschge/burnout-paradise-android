@@ -47,6 +47,7 @@ public class LauncherActivity extends Activity {
     private ProgressBar bar;
     private Button playBtn, importBtn, packBtn, clearJitBtn, clearShaderBtn, copyLogBtn, exportLogBtn;
     private Button driverBtn, importDriverBtn, removeDriverBtn, dxvkBtn, storageBtn, exportSavesBtn, importSavesBtn;
+    private Button resBtn, gfxBtn, hudBtn;
     private SharedPreferences prefs;
     private VulkanDriverManager driverManager;
     private GameImporter importer;
@@ -91,6 +92,7 @@ public class LauncherActivity extends Activity {
     private File jitCacheDir() { return new File(userDir(), "jit_cache"); }
     private File shaderCacheDir() { return new File(userDir(), "port-shader-cache"); }
     private File gameShaderCacheDir() { return new File(userDir(), "AppData/Local/Criterion Games/Burnout Paradise/ShaderCache"); }
+    private File gameConfigIniFile() { return new File(userDir(), "AppData/Local/Criterion Games/Burnout Paradise/config.ini"); }
     private File dxvkCacheDir() { return new File(userDir(), "dxvk_cache"); }
     private long totalShaderCacheSize() {
         return dirSize(shaderCacheDir()) + dirSize(gameShaderCacheDir()) + dirSize(dxvkCacheDir());
@@ -121,8 +123,42 @@ public class LauncherActivity extends Activity {
         return null;
     }
 
+    private String resMode() {
+        String m = prefs.getString("res", "native");
+        if (!"900".equals(m) && !"720".equals(m) && !"540".equals(m)) return "native";
+        return m;
+    }
+
+    private int resHeightForConfig() {
+        String m = resMode();
+        if ("900".equals(m)) return 900;
+        if ("720".equals(m)) return 720;
+        if ("540".equals(m)) return 540;
+        return 0;
+    }
+
+    private String gfxMode() {
+        String m = prefs.getString("gfx", "ingame");
+        if (!"low".equals(m) && !"medium".equals(m) && !"high".equals(m)) return "ingame";
+        return m;
+    }
+
+    private String hudMode() {
+        String m = prefs.getString("hud", "off");
+        if (!"fps".equals(m) && !"full".equals(m)) return "off";
+        return m;
+    }
+
+    private String hudValueForConfig() {
+        String m = hudMode();
+        if ("fps".equals(m)) return "fps";
+        if ("full".equals(m)) return "fps,frametimes,gpuload";
+        return null;
+    }
+
     private void writeRuntimeConfig() {
-        driverManager.writeDriverConfig(driverMode(), dxvkLibForConfig(), filesDir().getAbsolutePath());
+        driverManager.writeDriverConfig(driverMode(), dxvkLibForConfig(), filesDir().getAbsolutePath(),
+                resHeightForConfig(), hudValueForConfig());
     }
 
     private int dp(int v) {
@@ -334,6 +370,27 @@ public class LauncherActivity extends Activity {
         driverRow.addView(removeDriverBtn, dsp2);
         col.addView(driverRow);
 
+        LinearLayout gfxRow = new LinearLayout(this);
+        gfxRow.setOrientation(LinearLayout.HORIZONTAL);
+        gfxRow.setPadding(0, dp(10), 0, 0);
+
+        resBtn = new Button(this);
+        resBtn.setOnClickListener(v -> cycleResMode());
+        gfxRow.addView(resBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        gfxBtn = new Button(this);
+        gfxBtn.setOnClickListener(v -> cycleGfxMode());
+        LinearLayout.LayoutParams gsp1 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gsp1.leftMargin = dp(10);
+        gfxRow.addView(gfxBtn, gsp1);
+
+        hudBtn = new Button(this);
+        hudBtn.setOnClickListener(v -> cycleHudMode());
+        LinearLayout.LayoutParams gsp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        gsp2.leftMargin = dp(10);
+        gfxRow.addView(hudBtn, gsp2);
+        col.addView(gfxRow);
+
         LinearLayout extraRow = new LinearLayout(this);
         extraRow.setOrientation(LinearLayout.HORIZONTAL);
         extraRow.setPadding(0, dp(10), 0, 0);
@@ -428,7 +485,50 @@ public class LauncherActivity extends Activity {
         refresh();
     }
 
+    private void cycleResMode() {
+        String cur = resMode();
+        String next = "native".equals(cur) ? "900" : ("900".equals(cur) ? "720" : ("720".equals(cur) ? "540" : "native"));
+        prefs.edit().putString("res", next).apply();
+        writeRuntimeConfig();
+        appendLauncherLog("res changed -> " + next);
+        updateExtraButtons();
+    }
+
+    private void cycleGfxMode() {
+        String cur = gfxMode();
+        String next = "ingame".equals(cur) ? "low" : ("low".equals(cur) ? "medium" : ("medium".equals(cur) ? "high" : "ingame"));
+        prefs.edit().putString("gfx", next).apply();
+        appendLauncherLog("gfx changed -> " + next);
+        updateExtraButtons();
+    }
+
+    private void cycleHudMode() {
+        String cur = hudMode();
+        String next = "off".equals(cur) ? "fps" : ("fps".equals(cur) ? "full" : "off");
+        prefs.edit().putString("hud", next).apply();
+        writeRuntimeConfig();
+        appendLauncherLog("hud changed -> " + next);
+        updateExtraButtons();
+    }
+
     private void updateExtraButtons() {
+        String rm = resMode();
+        String rLabel = "900".equals(rm) ? getString(R.string.res_opt_900p)
+                : ("720".equals(rm) ? getString(R.string.res_opt_720p)
+                : ("540".equals(rm) ? getString(R.string.res_opt_540p) : getString(R.string.res_opt_native)));
+        resBtn.setText(getString(R.string.btn_resolution, rLabel));
+
+        String gm = gfxMode();
+        String gLabel = "low".equals(gm) ? getString(R.string.gfx_opt_low)
+                : ("medium".equals(gm) ? getString(R.string.gfx_opt_medium)
+                : ("high".equals(gm) ? getString(R.string.gfx_opt_high) : getString(R.string.gfx_opt_ingame)));
+        gfxBtn.setText(getString(R.string.btn_graphics_preset, gLabel));
+
+        String hm = hudMode();
+        String hLabel = "fps".equals(hm) ? getString(R.string.hud_opt_fps)
+                : ("full".equals(hm) ? getString(R.string.hud_opt_full) : getString(R.string.hud_opt_off));
+        hudBtn.setText(getString(R.string.btn_hud, hLabel));
+
         String dm = dxvkMode();
         String dLabel = "v3".equals(dm) ? getString(R.string.dxvk_opt_v3)
                 : ("v1".equals(dm) ? getString(R.string.dxvk_opt_v1) : getString(R.string.dxvk_opt_auto));
@@ -439,6 +539,90 @@ public class LauncherActivity extends Activity {
             storageBtn.setText(getString(R.string.btn_storage_target, sLabel));
         } else {
             storageBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void applyConfigIniSettings() {
+        String gm = gfxMode();
+        int targetH = resHeightForConfig();
+        if ("ingame".equals(gm) && targetH <= 0) return;
+
+        File ini = gameConfigIniFile();
+        File parent = ini.getParentFile();
+        if (parent != null) parent.mkdirs();
+
+        // Parse existing INI preserving sections & keys
+        java.util.LinkedHashMap<String, java.util.LinkedHashMap<String, String>> sections = new java.util.LinkedHashMap<>();
+        if (ini.isFile()) {
+            String curSec = "";
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(ini), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.startsWith(";") || t.startsWith("#")) continue;
+                    if (t.startsWith("[") && t.endsWith("]")) {
+                        curSec = t.substring(1, t.length() - 1).trim();
+                        sections.computeIfAbsent(curSec, k -> new java.util.LinkedHashMap<>());
+                    } else {
+                        int eq = t.indexOf('=');
+                        if (eq > 0) {
+                            String k = t.substring(0, eq).trim();
+                            String v = t.substring(eq + 1).trim();
+                            sections.computeIfAbsent(curSec, s -> new java.util.LinkedHashMap<>()).put(k, v);
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+
+        if (targetH > 0) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int rawW = Math.max(dm.widthPixels, dm.heightPixels);
+            int rawH = Math.min(dm.widthPixels, dm.heightPixels);
+            if (rawW <= 0 || rawH <= 0) { rawW = 1920; rawH = 1080; }
+            int sh = Math.min(rawH, targetH);
+            sh = (sh + 1) & ~1;
+            int sw = ((int) Math.round((double) rawW * sh / (double) rawH) + 3) & ~3;
+            if (sw < 640) sw = 640;
+            if (sh < 360) sh = 360;
+            java.util.LinkedHashMap<String, String> disp = sections.computeIfAbsent("Display", k -> new java.util.LinkedHashMap<>());
+            disp.put("Width", String.valueOf(sw));
+            disp.put("Height", String.valueOf(sh));
+            disp.putIfAbsent("AdapterIndex", "0");
+        }
+
+        if (!"ingame".equals(gm)) {
+            java.util.LinkedHashMap<String, String> set = sections.computeIfAbsent("Settings", k -> new java.util.LinkedHashMap<>());
+            int q = "low".equals(gm) ? 0 : ("medium".equals(gm) ? 1 : 2);
+            set.put("OverallQuality", String.valueOf(q));
+            set.put("Textures", String.valueOf(q));
+            set.put("Shadows", String.valueOf(q));
+            set.put("EnvironmentMap", String.valueOf(q));
+            set.put("MotionBlur", "0");
+            set.put("SSAO", "0");
+            set.put("LOD", String.valueOf(q));
+            set.put("AntiAliasing", "0");
+            if ("low".equals(gm)) {
+                java.util.LinkedHashMap<String, String> disp = sections.computeIfAbsent("Display", k -> new java.util.LinkedHashMap<>());
+                disp.put("VSYNC", "0");
+            }
+        }
+
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<String, java.util.LinkedHashMap<String, String>> se : sections.entrySet()) {
+            if (!se.getKey().isEmpty()) {
+                out.append('[').append(se.getKey()).append("]\r\n");
+            }
+            for (java.util.Map.Entry<String, String> kv : se.getValue().entrySet()) {
+                out.append(kv.getKey()).append('=').append(kv.getValue()).append("\r\n");
+            }
+            out.append("\r\n");
+        }
+        try (FileOutputStream fos = new FileOutputStream(ini)) {
+            fos.write(out.toString().getBytes(StandardCharsets.UTF_8));
+            appendLauncherLog("applied config.ini res=" + resMode() + " gfx=" + gm);
+        } catch (Exception e) {
+            appendLauncherLog("config.ini write failed: " + e.getMessage());
         }
     }
 
@@ -631,6 +815,9 @@ public class LauncherActivity extends Activity {
                 .append(Build.VERSION.SDK_INT).append(")\n");
         hdr.append("Settings: driver=").append(driverMode())
                 .append(" dxvk=").append(dxvkMode())
+                .append(" res=").append(resMode())
+                .append(" gfx=").append(gfxMode())
+                .append(" hud=").append(hudMode())
                 .append(" storage=").append(useSdStorage() ? "sd" : "internal");
         if (custom != null) {
             hdr.append(" [custom='").append(custom.name).append("' path='").append(custom.libraryFile.getAbsolutePath()).append("']");
@@ -776,7 +963,10 @@ public class LauncherActivity extends Activity {
     private void startGame() {
         extractBundledNls();
         writeRuntimeConfig();
-        appendLauncherLog("startGame driver=" + driverMode() + " dxvk=" + dxvkMode() + " filesDir=" + filesDir().getAbsolutePath());
+        applyConfigIniSettings();
+        appendLauncherLog("startGame driver=" + driverMode() + " dxvk=" + dxvkMode()
+                + " res=" + resMode() + " gfx=" + gfxMode() + " hud=" + hudMode()
+                + " filesDir=" + filesDir().getAbsolutePath());
         startActivity(new Intent(this, GameActivity.class));
     }
 
@@ -804,6 +994,9 @@ public class LauncherActivity extends Activity {
         importDriverBtn.setEnabled(!busy);
         removeDriverBtn.setEnabled(!busy);
         dxvkBtn.setEnabled(!busy);
+        resBtn.setEnabled(!busy);
+        gfxBtn.setEnabled(!busy);
+        hudBtn.setEnabled(!busy);
         storageBtn.setEnabled(!busy);
         exportSavesBtn.setEnabled(!busy);
         importSavesBtn.setEnabled(!busy);

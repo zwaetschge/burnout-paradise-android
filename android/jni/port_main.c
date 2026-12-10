@@ -1233,6 +1233,8 @@ static void build_paths(void) {
     unsetenv("PORT_VK_DRIVER_LIB");
     unsetenv("PORT_VK_DRIVER_NAME");
     unsetenv("PORT_DXVK_D3D9");
+    unsetenv("PORT_RES_HEIGHT");
+    unsetenv("DXVK_HUD");
     /* Default to offline mode so EA Nation does not spam connection errors in the pause menu
      * (users connecting to custom community servers can still set PORT_OFFLINE=0 in port.env). */
     setenv("PORT_OFFLINE", "1", 0);
@@ -1255,6 +1257,10 @@ static void build_paths(void) {
                     else if (strcmp(k, "lib") == 0) setenv("PORT_VK_DRIVER_LIB", v, 1);
                     else if (strcmp(k, "name") == 0) setenv("PORT_VK_DRIVER_NAME", v, 1);
                     else if (strcmp(k, "dxvk") == 0 && v[0]) setenv("PORT_DXVK_D3D9", v, 1);
+                    else if (strcmp(k, "res_height") == 0 && v[0] && strcmp(v, "0") != 0)
+                        setenv("PORT_RES_HEIGHT", v, 1);
+                    else if (strcmp(k, "hud") == 0 && v[0])
+                        setenv("DXVK_HUD", v, 1);
                     else if (strcmp(k, "files_dir") == 0 && v[0] == '/')
                         snprintf(cfg_files_dir, sizeof(cfg_files_dir), "%s", v);
                 }

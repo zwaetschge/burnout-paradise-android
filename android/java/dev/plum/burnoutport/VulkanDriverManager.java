@@ -90,10 +90,14 @@ final class VulkanDriverManager {
     }
 
     void writeDriverConfig(String mode) {
-        writeDriverConfig(mode, null, null);
+        writeDriverConfig(mode, null, null, 0, null);
     }
 
     void writeDriverConfig(String mode, String dxvkLib, String filesDirPath) {
+        writeDriverConfig(mode, dxvkLib, filesDirPath, 0, null);
+    }
+
+    void writeDriverConfig(String mode, String dxvkLib, String filesDirPath, int resHeight, String hudValue) {
         try {
             driversRoot.mkdirs();
             DriverInfo info = getInstalled();
@@ -111,6 +115,12 @@ final class VulkanDriverManager {
             }
             if (filesDirPath != null && !filesDirPath.isEmpty()) {
                 sb.append("files_dir=").append(filesDirPath.replace('\n', ' ').replace('\r', ' ')).append('\n');
+            }
+            if (resHeight > 0) {
+                sb.append("res_height=").append(resHeight).append('\n');
+            }
+            if (hudValue != null && !hudValue.isEmpty()) {
+                sb.append("hud=").append(hudValue.replace('\n', ' ').replace('\r', ' ')).append('\n');
             }
             try (FileOutputStream fo = new FileOutputStream(new File(driversRoot, CONFIG_FILE))) {
                 fo.write(sb.toString().getBytes(StandardCharsets.UTF_8));

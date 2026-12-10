@@ -75,4 +75,18 @@
     <string name="pad_handbrake">DRIFT</string>
     <string name="pad_map">MAP</string>
     <string name="pad_cam">CAM</string>
+    <string name="btn_resolution">Resolution: %1$s</string>
+    <string name="res_opt_native">Native</string>
+    <string name="res_opt_900p">900p</string>
+    <string name="res_opt_720p">720p</string>
+    <string name="res_opt_540p">540p (Fast)</string>
+    <string name="btn_graphics_preset">Graphics: %1$s</string>
+    <string name="gfx_opt_ingame">In-Game</string>
+    <string name="gfx_opt_low">Low (Fast)</string>
+    <string name="gfx_opt_medium">Medium</string>
+    <string name="gfx_opt_high">High</string>
+    <string name="btn_hud">HUD: %1$s</string>
+    <string name="hud_opt_off">Off</string>
+    <string name="hud_opt_fps">FPS</string>
+    <string name="hud_opt_full">FPS + GPU</string>
 </resources>

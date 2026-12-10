@@ -194,9 +194,11 @@ final class TouchPad extends View {
         btnDown.rect.set(udCenterX - udW * 0.5f, leftBaseY - udH - gap * 0.7f, udCenterX + udW * 0.5f, leftBaseY - gap * 0.7f);
         btnUp.rect.set(udCenterX - udW * 0.5f, btnDown.rect.top - udH - gap * 0.45f, udCenterX + udW * 0.5f, btnDown.rect.top - gap * 0.45f);
 
-        stickRadius = u * 1.25f;
-        stickHomeX = udCenterX;
-        stickHomeY = leftBaseY + steerH * 0.45f;
+        stickRadius = u * 1.15f;
+        float padEdge = Math.max(8f * dp, u * 0.14f);
+        stickHomeX = Math.max(udCenterX, marginX + stickRadius + padEdge);
+        stickHomeY = Math.min(leftBaseY + steerH * 0.45f, h - marginBot - stickRadius - padEdge);
+        stickHomeY = Math.max(stickHomeY, marginTop + topH + stickRadius + padEdge);
         if (stickPtrId < 0) {
             stickCx = stickHomeX;
             stickCy = stickHomeY;
@@ -364,9 +366,10 @@ final class TouchPad extends View {
                 }
                 // Floating analog stick on left half when analog mode is selected
                 if (!userHidden && !steerButtons && stickPtrId < 0 && x < getWidth() * 0.45f && y > getHeight() * 0.22f) {
+                    float padEdge = stickRadius + getResources().getDisplayMetrics().density * 6f;
                     stickPtrId = ptrId;
-                    stickCx = x;
-                    stickCy = y;
+                    stickCx = Math.max(padEdge, Math.min(getWidth() * 0.45f, x));
+                    stickCy = Math.max(padEdge, Math.min(getHeight() - padEdge, y));
                     stickDx = 0f;
                     stickDy = 0f;
                     recomputeAndPush();

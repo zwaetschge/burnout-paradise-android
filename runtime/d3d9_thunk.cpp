@@ -41,16 +41,55 @@ uint8_t *g_base;
 int g_trace;
 std::atomic<uint64_t> g_calls{0};
 thread_local const char *t_stop = "";
+thread_local uint32_t t_bad_obj = 0;
 
 inline void *P(uint32_t va) { return va ? g_base + va : nullptr; }
 inline uint32_t R32(uint32_t va) { uint32_t v; memcpy(&v, g_base + va, 4); return v; }
 inline void W32(uint32_t va, uint32_t v) { memcpy(g_base + va, &v, 4); }
 inline float f32(uint32_t bits) { float f; memcpy(&f, &bits, 4); return f; }
 int stop(const char *why) { t_stop = why; return -1; }
-/* An object argument the thunk does not know: report the guest value (diagnostics). */
+/* An object argument the thunk does not know: return sentinel -2 so d3d9t_call
+ * logs the exact method + guest pointer and returns D3DERR_INVALIDCALL instead
+ * of fatally aborting (e.g. stale handle right after Reset / settings change). */
 int stop_object(uint32_t guest) {
-    fprintf(stderr, "D3D9T unknown object argument 0x%08X\n", guest);
-    return stop("unknown-object-argument");
+    t_bad_obj = guest;
+    return -2;
+}
+
+bool d3d9t_allow_msaa() {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("PORT_ALLOW_MSAA");
+        cached = (e && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+    }
+    return cached != 0;
+}
+
+int d3d9t_target_res_height() {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *e = getenv("PORT_RES_HEIGHT");
+        int v = (e && e[0]) ? atoi(e) : 0;
+        cached = (v >= 360 && v <= 2160) ? v : 0;
+    }
+    return cached;
+}
+
+void compute_display_size(int raw_w, int raw_h, uint32_t *out_w, uint32_t *out_h) {
+    uint32_t w = raw_w > 0 ? (uint32_t)raw_w : 1280u;
+    uint32_t h = raw_h > 0 ? (uint32_t)raw_h : 720u;
+    int target_h = d3d9t_target_res_height();
+    if (target_h > 0 && (int)h > target_h) {
+        double ratio = (double)w / (double)h;
+        uint32_t sh = ((uint32_t)target_h + 1u) & ~1u;
+        uint32_t sw = ((uint32_t)(ratio * (double)sh + 0.5) + 3u) & ~3u;
+        if (sw < 640u) sw = 640u;
+        if (sh < 360u) sh = 360u;
+        w = sw;
+        h = sh;
+    }
+    *out_w = w;
+    *out_h = h;
 }
 
 #define LOGF(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
@@ -584,6 +623,24 @@ int S_CreateDevice(const uint32_t *a, uint32_t *r) {
     D3DPRESENT_PARAMETERS pp;
     if (!R32(a[5] + 28) && a[3]) g_guest_hwnd = a[3];
     present_from_guest(a[5], &pp);
+    if (!d3d9t_allow_msaa() && pp.MultiSampleType != D3DMULTISAMPLE_NONE) {
+        static std::atomic<bool> msaa_logged{false};
+        if (!msaa_logged.exchange(true))
+            LOGF("D3D9T MSAA disabled on mobile (clamping ms=%u/%u -> 0/0 to prevent black screen; set PORT_ALLOW_MSAA=1 to override)",
+                 (unsigned)pp.MultiSampleType, (unsigned)pp.MultiSampleQuality);
+        pp.MultiSampleType = D3DMULTISAMPLE_NONE;
+        pp.MultiSampleQuality = 0;
+    }
+    if (d3d9t_target_res_height() > 0 && g_window_width > 0 && g_window_height > 0) {
+        uint32_t sw = 0, sh = 0;
+        compute_display_size(g_window_width, g_window_height, &sw, &sh);
+        if (pp.BackBufferWidth != sw || pp.BackBufferHeight != sh) {
+            LOGF("D3D9T CreateDevice scaling backbuffer %ux%u -> %ux%u (PORT_RES_HEIGHT=%d)",
+                 (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight, (unsigned)sw, (unsigned)sh, d3d9t_target_res_height());
+            pp.BackBufferWidth = sw;
+            pp.BackBufferHeight = sh;
+        }
+    }
     IDirect3DDevice9 *device = nullptr;
     HRESULT hr = self->CreateDevice(a[1], (D3DDEVTYPE)a[2], hwnd_of(a[3]), a[4], &pp, &device);
     LOGF("D3D9T CreateDevice adapter=%u type=%u focus=0x%08X behavior=0x%08X", (unsigned)a[1], (unsigned)a[2], (unsigned)a[3], (unsigned)a[4]);
@@ -810,7 +867,23 @@ int S_Reset(const uint32_t *a, uint32_t *r) {
     if (!a[1]) { *r = (uint32_t)D3DERR_INVALIDCALL; return 0; }
     if (!g_native_window) { int machine = st_machine_release(); present_window(); st_machine_reacquire(machine); }
     D3DPRESENT_PARAMETERS pp; present_from_guest(a[1], &pp);
+    if (!d3d9t_allow_msaa() && pp.MultiSampleType != D3DMULTISAMPLE_NONE) {
+        pp.MultiSampleType = D3DMULTISAMPLE_NONE;
+        pp.MultiSampleQuality = 0;
+    }
+    if (d3d9t_target_res_height() > 0 && g_window_width > 0 && g_window_height > 0) {
+        uint32_t sw = 0, sh = 0;
+        compute_display_size(g_window_width, g_window_height, &sw, &sh);
+        if (pp.BackBufferWidth != sw || pp.BackBufferHeight != sh) {
+            LOGF("D3D9T Reset scaling backbuffer %ux%u -> %ux%u (PORT_RES_HEIGHT=%d)",
+                 (unsigned)pp.BackBufferWidth, (unsigned)pp.BackBufferHeight, (unsigned)sw, (unsigned)sh, d3d9t_target_res_height());
+            pp.BackBufferWidth = sw;
+            pp.BackBufferHeight = sh;
+        }
+    }
+    int machine = st_machine_release();
     HRESULT hr = self->Reset(&pp);
+    st_machine_reacquire(machine);
     log_present_parameters("Reset", &pp, hr);
     present_to_guest(a[1], &pp, false);
     *r = (uint32_t)hr;
@@ -1599,9 +1672,11 @@ static bool load_dxvk_lib(const char *name) {
     // Android WSI learns the size from the first window otherwise, which is
     // after the game has already asked for the mode list.
     g_set_metrics = (SetDisplayMetricsFn)dlsym(library, "dxvk_android_wsi_set_display_metrics");
-    if (g_set_metrics && g_window_width > 0 && g_window_height > 0)
-        g_set_metrics((uint32_t)g_window_width, (uint32_t)g_window_height, (uint32_t)port_sim_hz, 1);
-    else if (!g_set_metrics) LOGF("D3D9T %s exports no dxvk_android_wsi_set_display_metrics", name);
+    if (g_set_metrics && g_window_width > 0 && g_window_height > 0) {
+        uint32_t sw = 0, sh = 0;
+        compute_display_size(g_window_width, g_window_height, &sw, &sh);
+        g_set_metrics(sw, sh, (uint32_t)port_sim_hz, 1);
+    } else if (!g_set_metrics) LOGF("D3D9T %s exports no dxvk_android_wsi_set_display_metrics", name);
     return true;
 }
 
@@ -1667,7 +1742,11 @@ extern "C" void d3d9t_set_native_window(void *native_window, int width, int heig
         g_window_width = width; g_window_height = height;
     }
     g_window_cv.notify_all();
-    if (g_set_metrics && width > 0 && height > 0) g_set_metrics((uint32_t)width, (uint32_t)height, (uint32_t)port_sim_hz, 1);
+    if (g_set_metrics && width > 0 && height > 0) {
+        uint32_t sw = 0, sh = 0;
+        compute_display_size(width, height, &sw, &sh);
+        g_set_metrics(sw, sh, (uint32_t)port_sim_hz, 1);
+    }
 #ifdef __ANDROID__
     // The frame rate the game produces, for the compositor (API 30; the shell
     // announced 60 before the image knew the simulation rate).
@@ -1764,6 +1843,16 @@ extern "C" int d3d9t_call(uint32_t trap, const uint32_t *args, uint32_t *eax) {
         fprintf(stderr, "D3D9 #%llu %s::%s(%08X, %08X, %08X, %08X, %08X, %08X) -> 0x%08X%s\n", (unsigned long long)number,
                 g_interfaces[iface].name, method.name, args[0], method.argc > 1 ? args[1] : 0, method.argc > 2 ? args[2] : 0,
                 method.argc > 3 ? args[3] : 0, method.argc > 4 ? args[4] : 0, method.argc > 5 ? args[5] : 0, *eax, rc ? " STOP" : "");
+    if (rc == -2) {
+        static std::atomic<uint32_t> bad_obj_logs{0};
+        uint32_t n = bad_obj_logs.fetch_add(1) + 1;
+        if (n <= 16 || (n & (n - 1)) == 0) {
+            LOGF("D3D9T invalid object argument 0x%08X in %s::%s -> D3DERR_INVALIDCALL (count=%u)",
+                 (unsigned)t_bad_obj, g_interfaces[iface].name, method.name, (unsigned)n);
+        }
+        *eax = (uint32_t)D3DERR_INVALIDCALL;
+        return (int)(method.argc * 4u);
+    }
     if (rc) {
         snprintf(g_stop_text, sizeof g_stop_text, "%s::%s: %s", g_interfaces[iface].name, method.name, t_stop);
         t_stop = g_stop_text;

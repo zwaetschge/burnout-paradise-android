@@ -88,6 +88,11 @@ static int T_IDirect3D9_CheckDeviceFormat(const uint32_t *a, uint32_t *r) {
 static int T_IDirect3D9_CheckDeviceMultiSampleType(const uint32_t *a, uint32_t *r) {
     IDirect3D9 *self = (IDirect3D9 *)host_of(a[0]);
     if (!self) return stop("unknown-this");
+    if (!d3d9t_allow_msaa() && (D3DMULTISAMPLE_TYPE)a[5] != D3DMULTISAMPLE_NONE) {
+        if (a[6]) W32(a[6], 0);
+        *r = (uint32_t)D3DERR_NOTAVAILABLE;
+        return 0;
+    }
     *r = (uint32_t)self->CheckDeviceMultiSampleType((UINT)a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3], (WINBOOL)a[4], (D3DMULTISAMPLE_TYPE)a[5], (DWORD *)P(a[6]));
     return 0;
 }
@@ -270,7 +275,9 @@ static int T_IDirect3DDevice9_CreateRenderTarget(const uint32_t *a, uint32_t *r)
     if (!self) return stop("unknown-this");
     IDirect3DSurface9 *o7 = nullptr;
     if (a[8]) return stop("shared-handle");
-    *r = (uint32_t)self->CreateRenderTarget((UINT)a[1], (UINT)a[2], (D3DFORMAT)a[3], (D3DMULTISAMPLE_TYPE)a[4], (DWORD)a[5], (WINBOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
+    D3DMULTISAMPLE_TYPE ms = (!d3d9t_allow_msaa() && (D3DMULTISAMPLE_TYPE)a[4] != D3DMULTISAMPLE_NONE) ? D3DMULTISAMPLE_NONE : (D3DMULTISAMPLE_TYPE)a[4];
+    DWORD msq = (ms == D3DMULTISAMPLE_NONE) ? 0 : (DWORD)a[5];
+    *r = (uint32_t)self->CreateRenderTarget((UINT)a[1], (UINT)a[2], (D3DFORMAT)a[3], ms, msq, (WINBOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
     if (a[7]) W32(a[7], wrap_typed(o7, IF_IDirect3DSurface9));
     return 0;
 }
@@ -279,7 +286,9 @@ static int T_IDirect3DDevice9_CreateDepthStencilSurface(const uint32_t *a, uint3
     if (!self) return stop("unknown-this");
     IDirect3DSurface9 *o7 = nullptr;
     if (a[8]) return stop("shared-handle");
-    *r = (uint32_t)self->CreateDepthStencilSurface((UINT)a[1], (UINT)a[2], (D3DFORMAT)a[3], (D3DMULTISAMPLE_TYPE)a[4], (DWORD)a[5], (WINBOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
+    D3DMULTISAMPLE_TYPE ms = (!d3d9t_allow_msaa() && (D3DMULTISAMPLE_TYPE)a[4] != D3DMULTISAMPLE_NONE) ? D3DMULTISAMPLE_NONE : (D3DMULTISAMPLE_TYPE)a[4];
+    DWORD msq = (ms == D3DMULTISAMPLE_NONE) ? 0 : (DWORD)a[5];
+    *r = (uint32_t)self->CreateDepthStencilSurface((UINT)a[1], (UINT)a[2], (D3DFORMAT)a[3], ms, msq, (WINBOOL)a[6], a[7] ? &o7 : nullptr, nullptr);
     if (a[7]) W32(a[7], wrap_typed(o7, IF_IDirect3DSurface9));
     return 0;
 }
