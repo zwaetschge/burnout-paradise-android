@@ -90,6 +90,11 @@ public class LauncherActivity extends Activity {
     private File launcherLogFile() { return new File(getFilesDir(), "launcher.log"); }
     private File jitCacheDir() { return new File(userDir(), "jit_cache"); }
     private File shaderCacheDir() { return new File(userDir(), "port-shader-cache"); }
+    private File gameShaderCacheDir() { return new File(userDir(), "AppData/Local/Criterion Games/Burnout Paradise/ShaderCache"); }
+    private File dxvkCacheDir() { return new File(userDir(), "dxvk_cache"); }
+    private long totalShaderCacheSize() {
+        return dirSize(shaderCacheDir()) + dirSize(gameShaderCacheDir()) + dirSize(dxvkCacheDir());
+    }
 
     private void appendLauncherLog(String msg) {
         try {
@@ -174,7 +179,7 @@ public class LauncherActivity extends Activity {
         clearJitBtn.setText(getString(R.string.btn_clear_jit_cache, jSz));
         clearJitBtn.setEnabled(jBytes > 0L);
 
-        long sBytes = dirSize(shaderCacheDir());
+        long sBytes = totalShaderCacheSize();
         String sSz = sBytes <= 0L ? getString(R.string.status_cache_empty)
                 : String.format(Locale.ROOT, "%.1f MB", sBytes / (1024.0 * 1024.0));
         clearShaderBtn.setText(getString(R.string.btn_clear_shader_cache, sSz));
@@ -275,6 +280,8 @@ public class LauncherActivity extends Activity {
         clearShaderBtn = new Button(this);
         clearShaderBtn.setOnClickListener(v -> {
             deleteRecursive(shaderCacheDir());
+            deleteRecursive(gameShaderCacheDir());
+            deleteRecursive(dxvkCacheDir());
             updateCacheButtons();
             status.setText(R.string.status_shader_cache_cleared);
         });
@@ -454,9 +461,11 @@ public class LauncherActivity extends Activity {
     }
 
     private static boolean isCacheSubdir(String relPath) {
-        return relPath.equals("jit_cache") || relPath.startsWith("jit_cache/")
-                || relPath.equals("port-shader-cache") || relPath.startsWith("port-shader-cache/")
-                || relPath.equals("dxvk_cache") || relPath.startsWith("dxvk_cache/");
+        String low = relPath.toLowerCase(Locale.ROOT);
+        return low.equals("jit_cache") || low.startsWith("jit_cache/")
+                || low.equals("port-shader-cache") || low.startsWith("port-shader-cache/")
+                || low.equals("dxvk_cache") || low.startsWith("dxvk_cache/")
+                || low.contains("/shadercache/") || low.endsWith("/shadercache");
     }
 
     private int zipSavesRecursive(File root, File cur, java.util.zip.ZipOutputStream zos, byte[] buf) throws java.io.IOException {
@@ -790,7 +799,7 @@ public class LauncherActivity extends Activity {
         importBtn.setEnabled(!busy);
         packBtn.setEnabled(!busy);
         clearJitBtn.setEnabled(!busy && dirSize(jitCacheDir()) > 0L);
-        clearShaderBtn.setEnabled(!busy && dirSize(shaderCacheDir()) > 0L);
+        clearShaderBtn.setEnabled(!busy && totalShaderCacheSize() > 0L);
         driverBtn.setEnabled(!busy);
         importDriverBtn.setEnabled(!busy);
         removeDriverBtn.setEnabled(!busy);

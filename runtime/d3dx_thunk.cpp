@@ -350,6 +350,11 @@ int compile_shader(const uint32_t *a, uint32_t *r) {
             }
             write_file(base + ".dxcr", response);
             origin = "vkd3d";
+            static unsigned vkd3d_compiled = 0;
+            vkd3d_compiled++;
+            if (vkd3d_compiled == 1 || (vkd3d_compiled % 100) == 0) {
+                LOGF("D3DX vkd3d-shader compiled %u shaders (latest: %s %s, %u bytes)", vkd3d_compiled, profile, entry, (unsigned)code_sz);
+            }
         } else
 #endif
         {
@@ -489,28 +494,44 @@ extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir) {
     g_helper = env ? env : "";
 #ifdef PORT_VKD3D_SHADER
     if (g_helper.empty() && !g_cache_dir.empty()) {
-        std::string marker = g_cache_dir + "/.vkd3d-ctab-v2";
+        std::string marker = g_cache_dir + "/.vkd3d-ctab-v3";
         struct stat st;
         if (stat(marker.c_str(), &st) != 0) {
-            int removed = 0;
-            if (DIR *d = opendir(g_cache_dir.c_str())) {
-                struct dirent *de;
-                while ((de = readdir(d)) != nullptr) {
-                    size_t n = strlen(de->d_name);
-                    if (n > 5 && strcmp(de->d_name + n - 5, ".dxcr") == 0) {
-                        std::string full = g_cache_dir + "/" + de->d_name;
-                        if (unlink(full.c_str()) == 0) removed++;
+            auto clear_dir_files = [](const std::string &dir_path, const char *suffix) -> int {
+                int n = 0;
+                if (DIR *d = opendir(dir_path.c_str())) {
+                    struct dirent *de;
+                    size_t slen = suffix ? strlen(suffix) : 0;
+                    while ((de = readdir(d)) != nullptr) {
+                        if (de->d_name[0] == '.') continue;
+                        size_t len = strlen(de->d_name);
+                        if (slen && (len <= slen || strcmp(de->d_name + len - slen, suffix) != 0)) continue;
+                        std::string full = dir_path + "/" + de->d_name;
+                        if (unlink(full.c_str()) == 0) n++;
                     }
+                    closedir(d);
                 }
-                closedir(d);
+                return n;
+            };
+            int removed_dxcr = clear_dir_files(g_cache_dir, ".dxcr");
+            std::string user_root;
+            if (const char *ur = getenv("PORT_USER_ROOT"); ur && ur[0]) {
+                user_root = ur;
+            } else {
+                size_t slash = g_cache_dir.find_last_of('/');
+                if (slash != std::string::npos && slash > 0) user_root = g_cache_dir.substr(0, slash);
+            }
+            int removed_game = 0, removed_dxvk = 0;
+            if (!user_root.empty()) {
+                removed_game = clear_dir_files(user_root + "/AppData/Local/Criterion Games/Burnout Paradise/ShaderCache", nullptr);
+                removed_dxvk = clear_dir_files(user_root + "/dxvk_cache", nullptr);
             }
             if (FILE *mf = fopen(marker.c_str(), "wb")) {
-                fputs("vkd3d-1.19-ctab-v2\n", mf);
+                fputs("vkd3d-1.19-ctab-v3\n", mf);
                 fclose(mf);
             }
-            if (removed > 0) {
-                LOGF("D3DX shader cache upgraded to vkd3d-ctab-v2 (cleared %d stale .dxcr shaders)", removed);
-            }
+            LOGF("D3DX shader cache upgraded to vkd3d-ctab-v3 (cleared %d .dxcr, %d game ShaderCache, %d dxvk_cache)",
+                 removed_dxcr, removed_game, removed_dxvk);
         }
     }
 #endif
