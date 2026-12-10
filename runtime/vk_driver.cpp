@@ -151,13 +151,16 @@ static bool is_turnip_auto_gpu(const std::string &raw, uint32_t vendor_id) {
 
 static std::string discover_hooks_dir() {
     const char *env_dir = std::getenv("PORT_LIB_DIR");
-    if (env_dir && *env_dir) {
+    if (env_dir && env_dir[0] == '/') {
         std::string s(env_dir);
         if (s.back() != '/') s += '/';
-        return s;
+        if (access((s + "libmain_hook.so").c_str(), R_OK) == 0 ||
+            access((s + "libhook_impl.so").c_str(), R_OK) == 0) {
+            return s;
+        }
     }
     Dl_info dli{};
-    if (dladdr(reinterpret_cast<const void *>(&discover_hooks_dir), &dli) && dli.dli_fname) {
+    if (dladdr(reinterpret_cast<const void *>(&discover_hooks_dir), &dli) && dli.dli_fname && dli.dli_fname[0] == '/') {
         std::string s(dli.dli_fname);
         auto slash = s.rfind('/');
         if (slash != std::string::npos) {

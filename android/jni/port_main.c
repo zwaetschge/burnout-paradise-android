@@ -172,9 +172,21 @@ static int join_path(char *out, size_t cap, const char *a, const char *b) {
     return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 
-/* Derive the directory of this shared library from /proc/self/maps so a
- * sibling library can be dlopen()'d without any JNI plumbing. */
+/* Derive the directory of this shared library via dladdr() (falling back to
+ * /proc/self/maps) so sibling libraries and libadrenotools hooks load cleanly. */
 static int discover_lib_dir(char *out, size_t out_size) {
+    Dl_info dli;
+    if (dladdr((const void *)discover_lib_dir, &dli) && dli.dli_fname && dli.dli_fname[0] == '/') {
+        const char *slash = strrchr(dli.dli_fname, '/');
+        if (slash && slash > dli.dli_fname) {
+            size_t len = (size_t)(slash - dli.dli_fname);
+            if (len + 1 < out_size) {
+                memcpy(out, dli.dli_fname, len);
+                out[len] = '\0';
+                return 1;
+            }
+        }
+    }
     FILE *f = fopen("/proc/self/maps", "re");
     if (!f) {
         LOGW("cannot open /proc/self/maps: %s", strerror(errno));
@@ -185,11 +197,12 @@ static int discover_lib_dir(char *out, size_t out_size) {
     while (fgets(line, sizeof(line), f)) {
         char *hit = strstr(line, SELF_LIB_NAME);
         if (!hit) continue;
+        char *start = strchr(line, '/');
         char *slash = strrchr(line, '/');
-        if (!slash || slash >= hit) continue;
-        size_t len = (size_t)(slash - line);
+        if (!start || !slash || start >= slash || slash >= hit) continue;
+        size_t len = (size_t)(slash - start);
         if (len == 0 || len + 1 >= out_size) continue;
-        memcpy(out, line, len);
+        memcpy(out, start, len);
         out[len] = '\0';
         found = 1;
         break;
