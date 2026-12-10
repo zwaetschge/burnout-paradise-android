@@ -3,7 +3,7 @@
 
 use crate::cpu::*;
 use crate::mmx::{tm_jit_mmx_op, tm_jit_sse_op};
-use crate::x87::tm_jit_x87_op;
+use crate::x87::{tm_jit_fp_recenter, tm_jit_x87_op};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// Stable helper IDs for position-independent relocatable machine code (`cache.rs`).
@@ -24,10 +24,12 @@ pub enum HelperId {
     SseOp = 11,
     YieldCheck = 12,
     Unimpl = 13,
-    HookCheck = 14,
+    MainTableSlots = 14,
+    FpRecenter = 15,
+    HookCheck = 16,
 }
 
-pub const HELPER_COUNT: usize = 15;
+pub const HELPER_COUNT: usize = 17;
 
 pub fn helper_address(id: u16) -> Option<u64> {
     let ptr: usize = match id {
@@ -45,7 +47,9 @@ pub fn helper_address(id: u16) -> Option<u64> {
         11 => tm_jit_sse_op as *const () as usize,
         12 => tm_jit_yield_check as *const () as usize,
         13 => tm_jit_unimpl as *const () as usize,
-        14 => tm_jit_hook_check as *const () as usize,
+        14 => return Some(crate::main_table_slots_addr()),
+        15 => tm_jit_fp_recenter as *const () as usize,
+        16 => tm_jit_hook_check as *const () as usize,
         _ => return None,
     };
     Some(ptr as u64)

@@ -1,5 +1,5 @@
 //! Persistent ASLR-safe on-device relocatable JIT code cache.
-//! Format: append-only binary log `<cache_dir>/ubjit-v1-<arch>-<pe_sha16>.bin`.
+//! Format: append-only binary log `<cache_dir>/ubjit-v3-<arch>-<pe_sha16>.bin`.
 
 use crate::arena::{CodeTable, WxArena};
 use crate::cpu::TmJitFn;
@@ -10,8 +10,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-const CACHE_MAGIC: &[u8; 8] = b"TMJIT001";
-const CACHE_VERSION: u32 = 2;
+const CACHE_MAGIC: &[u8; 8] = b"UBJIT003";
+const CACHE_VERSION: u32 = 3;
 const RECORD_MAGIC: u32 = 0x5245_4331; // "REC1"
 
 pub const FLAG_EH_BODY: u32 = 1;
@@ -44,7 +44,18 @@ impl DiskCache {
         } else {
             "other"
         };
-        let path = dir.join(format!("ubjit-v{CACHE_VERSION}-{arch}-{pe_sha16}.bin"));
+        let cur_name = format!("ubjit-v{CACHE_VERSION}-{arch}-{pe_sha16}.bin");
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("ubjit-v") && name.ends_with(".bin") && name != cur_name {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+        let path = dir.join(cur_name);
 
         let mut loaded = 0u64;
         let mut valid_len = 0u64;
@@ -61,6 +72,8 @@ impl DiskCache {
                 header_ok = true;
                 valid_len = 24;
                 let mut rec_hdr = [0u8; 20];
+                let mut pending_meta: Vec<(u32, u32)> = Vec::new();
+                let mut pending_code: Vec<Vec<u8>> = Vec::new();
                 while f.read_exact(&mut rec_hdr).is_ok() {
                     let rmagic = u32::from_le_bytes(rec_hdr[0..4].try_into().unwrap());
                     if rmagic != RECORD_MAGIC {
@@ -90,17 +103,26 @@ impl DiskCache {
                     if patch_relocs(&mut code_buf, &relocs).is_err() {
                         break;
                     }
-                    let Ok(ptr) = arena.emit(&code_buf) else {
-                        break;
-                    };
-                    let func: TmJitFn = unsafe { core::mem::transmute(ptr) };
-                    if (flags & FLAG_EH_BODY) != 0 {
-                        eh_body_table.insert(va, func);
-                    } else {
-                        main_table.insert(va, func);
-                    }
-                    loaded += 1;
+                    pending_meta.push((va, flags));
+                    pending_code.push(code_buf);
                     valid_len += 20 + (reloc_count as u64) * 8 + (code_len as u64);
+                }
+                if !pending_code.is_empty() {
+                    let slices: Vec<&[u8]> = pending_code.iter().map(|v| v.as_slice()).collect();
+                    if let Ok(ptrs) = arena.emit_batch(&slices) {
+                        for ((va, flags), ptr) in pending_meta.into_iter().zip(ptrs.into_iter()) {
+                            let func: TmJitFn = unsafe { core::mem::transmute(ptr) };
+                            if (flags & FLAG_EH_BODY) != 0 {
+                                eh_body_table.insert(va, func);
+                            } else {
+                                main_table.insert(va, func);
+                            }
+                            loaded += 1;
+                        }
+                    } else {
+                        header_ok = false;
+                        valid_len = 0;
+                    }
                 }
             }
         }
