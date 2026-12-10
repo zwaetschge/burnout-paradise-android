@@ -879,9 +879,48 @@ static int sb_local_alloc(const uint32_t *a, uint32_t *r) {
 }
 static int sb_local_free(const uint32_t *a, uint32_t *r) {
     if (!g_local) return GM_UNSUPPORTED;
+    if (!GA(0)) { *r = 0; return GM_OK; }
     int rc = lh_free(g_local, GA(0));
     *r = 0;
     return rc;
+}
+
+/* FormatMessageA(dwFlags, lpSource, dwMessageId, dwLanguageId, lpBuffer, nSize, Arguments)
+ * 7 stdcall args = 28 bytes. Supports FORMAT_MESSAGE_ALLOCATE_BUFFER (0x0100) via the
+ * local-block arena so the caller's matching LocalFree() succeeds cleanly, as well as
+ * caller-supplied buffers. */
+static int sb_format_message_a(const uint32_t *a, uint32_t *r) {
+    uint32_t flags = GA(0), msg_id = GA(2), buf_va = GA(4), nsize = GA(5);
+    char text[96];
+    int n = snprintf(text, sizeof text, "Win32 error %u (0x%08X)\r\n", msg_id, msg_id);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof text) n = (int)(sizeof text - 1);
+    static int logged = 0;
+    if (logged < 8) {
+        logged++;
+        fprintf(stderr, "PORT_NOTE FormatMessageA(flags=0x%x, id=%u/0x%08x)\n", flags, msg_id, msg_id);
+    }
+    if (!buf_va) { *r = 0; return GM_OK; }
+    if (flags & 0x0100u) { /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
+        if (!g_local) { *r = 0; return GM_OK; }
+        uint32_t want = (uint32_t)(n + 1);
+        if (nsize > want) want = nsize;
+        uint32_t blk = 0;
+        int rc = lh_alloc(g_local, want, &blk);
+        if (rc != GM_OK || !blk) { *r = 0; return GM_OK; }
+        gm_write(g_mem, blk, text, (size_t)n + 1);
+        gm_write(g_mem, buf_va, &blk, 4);
+        *r = (uint32_t)n;
+        return GM_OK;
+    }
+    if (nsize == 0) { *r = 0; return GM_OK; }
+    uint32_t copy = (uint32_t)n;
+    if (copy >= nsize) copy = nsize - 1;
+    gm_write(g_mem, buf_va, text, copy);
+    uint8_t nul = 0;
+    gm_write(g_mem, buf_va + copy, &nul, 1);
+    *r = copy;
+    return GM_OK;
 }
 
 /* GetEnvironmentVariableA over the process-owned ASCII profile (never the
@@ -1109,6 +1148,7 @@ static const StaticBridge g_static[] = {
     /* --- local heap, environment, command line, module path --- */
     B("kernel32.dll", "LocalAlloc", 8, sb_local_alloc),
     B("kernel32.dll", "LocalFree", 4, sb_local_free),
+    B("kernel32.dll", "FormatMessageA", 28, sb_format_message_a),
     B("kernel32.dll", "GetEnvironmentVariableA", 12, sb_get_environment_variable_a),
     B("kernel32.dll", "GetCommandLineW", 0, sb_get_command_line_w),
     B("kernel32.dll", "GetModuleFileNameA", 12, sb_get_module_file_name_a),
