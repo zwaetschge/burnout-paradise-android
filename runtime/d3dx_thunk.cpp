@@ -21,6 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 
 #include <mutex>
 #include <algorithm>
@@ -485,6 +487,33 @@ extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir) {
     if (!g_cache_dir.empty()) mkdir(g_cache_dir.c_str(), 0755);
     env = getenv("PORT_D3DX_HELPER");
     g_helper = env ? env : "";
+#ifdef PORT_VKD3D_SHADER
+    if (g_helper.empty() && !g_cache_dir.empty()) {
+        std::string marker = g_cache_dir + "/.vkd3d-ctab-v2";
+        struct stat st;
+        if (stat(marker.c_str(), &st) != 0) {
+            int removed = 0;
+            if (DIR *d = opendir(g_cache_dir.c_str())) {
+                struct dirent *de;
+                while ((de = readdir(d)) != nullptr) {
+                    size_t n = strlen(de->d_name);
+                    if (n > 5 && strcmp(de->d_name + n - 5, ".dxcr") == 0) {
+                        std::string full = g_cache_dir + "/" + de->d_name;
+                        if (unlink(full.c_str()) == 0) removed++;
+                    }
+                }
+                closedir(d);
+            }
+            if (FILE *mf = fopen(marker.c_str(), "wb")) {
+                fputs("vkd3d-1.19-ctab-v2\n", mf);
+                fclose(mf);
+            }
+            if (removed > 0) {
+                LOGF("D3DX shader cache upgraded to vkd3d-ctab-v2 (cleared %d stale .dxcr shaders)", removed);
+            }
+        }
+    }
+#endif
     LOGF("D3DX shader cache: %s%s", g_cache_dir.empty() ? "(none)" : g_cache_dir.c_str(), g_helper.empty() ? "" : " (+ compiler helper)");
 }
 

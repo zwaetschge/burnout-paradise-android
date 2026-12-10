@@ -1,0 +1,29 @@
+--- a/b/libs/vkd3d-shader/hlsl_codegen.c	2026-12-10 07:24:21.832028603 +0000
++++ b/libs/vkd3d-shader/hlsl_codegen.c	2026-12-10 07:24:21.834346681 +0000
+@@ -10996,7 +10996,7 @@
+     {
+         for (r = 0; r <= HLSL_REGSET_LAST; ++r)
+         {
+-            if (var->semantic.name || !var->regs[r].allocated || !var->last_read)
++            if (!var->is_uniform || !var->regs[r].allocated || !var->last_read)
+                 continue;
+ 
+             ++uniform_count;
+@@ -11035,7 +11035,7 @@
+     {
+         for (r = 0; r <= HLSL_REGSET_LAST; ++r)
+         {
+-            if (var->semantic.name || !var->regs[r].allocated || !var->last_read)
++            if (!var->is_uniform || !var->regs[r].allocated || !var->last_read)
+                 continue;
+ 
+             put_u32(buffer, 0); /* name */
+@@ -11065,7 +11065,7 @@
+             enum hlsl_sampler_dim sampler_dim = HLSL_SAMPLER_DIM_GENERIC;
+             size_t var_offset, name_offset;
+ 
+-            if (var->semantic.name || !var->regs[r].allocated || !var->last_read)
++            if (!var->is_uniform || !var->regs[r].allocated || !var->last_read)
+                 continue;
+ 
+             /* Arrays can be used with multiple different dimensions.
