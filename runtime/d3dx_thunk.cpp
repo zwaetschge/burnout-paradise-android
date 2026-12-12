@@ -483,7 +483,8 @@ int call_method(Object *object, uint32_t self, uint32_t slot, const uint32_t *a,
 
 }  // namespace
 
-extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir) {
+extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir, const char *user_root) {
+    (void)user_root;
     g_base = flat;
     for (uint32_t slot = 0; slot < sizeof kBufferMethods / sizeof *kBufferMethods; slot++) W32(kVtableBase + slot * 4, kTrapBase + slot * 8);
     for (uint32_t slot = 0; slot < sizeof kTableMethods / sizeof *kTableMethods; slot++) W32(kVtableBase + 0x400 + slot * 4, kTrapBase + 0x1000 + slot * 8);
@@ -494,6 +495,13 @@ extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir) {
     g_helper = env ? env : "";
 #ifdef PORT_VKD3D_SHADER
     if (g_helper.empty() && !g_cache_dir.empty()) {
+        // The public shader-cache may hold precompiled AOT responses. Never
+        // invalidate or overwrite those when the on-device compiler starts.
+        const std::string profile = user_root ? user_root : "";
+        if (g_cache_dir != profile + "/port-shader-cache") {
+            g_cache_dir += "/vkd3d";
+            mkdir(g_cache_dir.c_str(), 0755);
+        }
         std::string marker = g_cache_dir + "/.vkd3d-ctab-v3";
         struct stat st;
         if (stat(marker.c_str(), &st) != 0) {
@@ -514,17 +522,10 @@ extern "C" void d3dxt_init(uint8_t *flat, const char *cache_dir) {
                 return n;
             };
             int removed_dxcr = clear_dir_files(g_cache_dir, ".dxcr");
-            std::string user_root;
-            if (const char *ur = getenv("PORT_USER_ROOT"); ur && ur[0]) {
-                user_root = ur;
-            } else {
-                size_t slash = g_cache_dir.find_last_of('/');
-                if (slash != std::string::npos && slash > 0) user_root = g_cache_dir.substr(0, slash);
-            }
             int removed_game = 0, removed_dxvk = 0;
-            if (!user_root.empty()) {
-                removed_game = clear_dir_files(user_root + "/AppData/Local/Criterion Games/Burnout Paradise/ShaderCache", nullptr);
-                removed_dxvk = clear_dir_files(user_root + "/dxvk_cache", nullptr);
+            if (!profile.empty()) {
+                removed_game = clear_dir_files(profile + "/AppData/Local/Criterion Games/Burnout Paradise/ShaderCache", nullptr);
+                removed_dxvk = clear_dir_files(profile + "/dxvk_cache", nullptr);
             }
             if (FILE *mf = fopen(marker.c_str(), "wb")) {
                 fputs("vkd3d-1.19-ctab-v3\n", mf);

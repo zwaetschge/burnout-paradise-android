@@ -154,6 +154,14 @@ Danach das Spiel neu starten.
 
 ## Einstellungen (`port.env`)
 
+Bei einer manuellen AOT-Installation kopierst du den Inhalt von
+`out/device/shader-cache/` nach `files/shader-cache/` neben `BurnoutPR/` auf dem
+gewählten Speicher. Seit v0.2.2 erkennt die Laufzeit diesen Ordner automatisch.
+Ein gesetztes `PORT_SHADER_CACHE` hat Vorrang. Im Log zeigt `D3DX shader cache:`
+den aktiven Pfad. Lazy JIT kompiliert Shader auf dem Gerät und braucht keinen
+AOT-Cache. Dieser Quellstand speichert die auf dem Gerät erzeugten Dateien bei
+externem Cache getrennt im Unterordner `vkd3d/`.
+
 `scripts/prepare-game-files.sh` schreibt die Startzeilen in
 `Android/data/dev.plum.burnoutport/files/BurnoutPR/port.env` (`PORT_OEP`, `PORT_NLS`,
 `PORT_SHADER_CACHE`, `PORT_OFFLINE`). Optionale Zeilen, die du ergänzen kannst (sie bleiben beim

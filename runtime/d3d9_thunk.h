@@ -45,11 +45,11 @@ int d3d9t_call(uint32_t trap, const uint32_t *args, uint32_t *eax);
 const char *d3d9t_trap_name(uint32_t trap);
 const char *d3d9t_last_stop(void);
 
-/* d3dx9_37.dll (runtime/d3dx_thunk.cpp). `cache_dir`: private shader cache
+/* d3dx9_37.dll (runtime/d3dx_thunk.cpp). `cache_dir`: selected shader cache
  * (PORT_SHADER_CACHE overrides); PORT_D3DX_HELPER names the host-only compiler
  * helper. The two entry points take the stdcall argument words and return 0 or
  * a named stop (d3dxt_last_stop). */
-void d3dxt_init(uint8_t *flat, const char *cache_dir);
+void d3dxt_init(uint8_t *flat, const char *cache_dir, const char *user_root);
 int d3dxt_compile_shader(const uint32_t *args, uint32_t *result);
 int d3dxt_get_shader_constant_table(const uint32_t *args, uint32_t *result);
 int d3dxt_call(uint32_t trap, const uint32_t *args, uint32_t *eax);

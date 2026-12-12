@@ -2357,7 +2357,7 @@ static int setup_process(const char *game_root, const char *user_root,
         } else {
             snprintf(cache, sizeof cache, "%s/port-shader-cache", user_root);
         }
-        d3dxt_init(g_flat, cache);
+        d3dxt_init(g_flat, cache, user_root);
     }
 #ifndef __ANDROID__
     {   /* Host: DXVK's headless WSI takes a size record instead of a window. */
