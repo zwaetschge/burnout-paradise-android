@@ -81,7 +81,9 @@ void compute_display_size(int raw_w, int raw_h, uint32_t *out_w, uint32_t *out_h
     uint32_t w = raw_w > 0 ? (uint32_t)raw_w : 1280u;
     uint32_t h = raw_h > 0 ? (uint32_t)raw_h : 720u;
     int target_h = d3d9t_target_res_height();
-    if (target_h > 0 && (int)h > target_h) {
+    // Match launcher config.ini even on displays below the game's minimum.
+    if (target_h > 0) {
+        if (h < (uint32_t)target_h) target_h = h < 600u ? 600 : (int)h;
         double ratio = (double)w / (double)h;
         uint32_t sh = ((uint32_t)target_h + 1u) & ~1u;
         uint32_t sw = ((uint32_t)(ratio * (double)sh + 0.5) + 3u) & ~3u;
