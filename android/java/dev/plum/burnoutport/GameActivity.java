@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.PopupWindow;
 
+import java.io.File;
 import java.util.Locale;
 
 /**
@@ -30,6 +31,18 @@ public class GameActivity extends NativeActivity implements InputManager.InputDe
 
     private static native void nativeSetTouchPad(int buttons, float lt, float rt, float lx, float ly);
     private static native void nativePostTouch(int type, int x, int y);
+
+    // Called from port_main before opening any files at the configured location.
+    private boolean ownsFilesDir(String path) {
+        if (getFilesDir().getAbsolutePath().equals(path)) return true;
+        File[] roots = getExternalFilesDirs(null);
+        if (roots != null) {
+            for (File root : roots) {
+                if (root != null && root.getAbsolutePath().equals(path)) return true;
+            }
+        }
+        return false;
+    }
 
     private PopupWindow overlayWindow;
     private TouchPad touchPad;

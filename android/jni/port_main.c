@@ -16,10 +16,7 @@
  *     "PORT_TRAP" line is additionally appended to
  *     <files>/port-last-trap.txt (also when the image calls _exit(70)).
  *
- * Game data is read from the user's own directory
- *   /sdcard/Android/data/dev.plum.burnoutport/files/BurnoutPR
- * (ANativeActivity::externalDataPath + "/BurnoutPR"); the writable user profile
- * goes to internalDataPath + "/user".
+ * BurnoutPR lives on an app-owned storage volume. Saves stay in internalDataPath/user.
  */
 
 #include <android/configuration.h>
@@ -62,10 +59,6 @@
 
 #define STATIC_LIB_NAME "libburnout_static.so"
 #define SELF_LIB_NAME "libport_main.so"
-#define GAME_DATA_FALLBACK \
-    "/sdcard/Android/data/dev.plum.burnoutport/files/BurnoutPR"
-#define FILES_FALLBACK \
-    "/sdcard/Android/data/dev.plum.burnoutport/files"
 
 /* The guest flat address space that runtime/static_entry.c reserves. Probed
  * here once, before any game code runs, so a device that cannot hand out 4 GiB
@@ -1218,13 +1211,30 @@ static void recover_previous_trap(void) {
     if (recovered) LOGW("recovered a PORT_TRAP line from %s", g_host.log_path);
 }
 
-static void build_paths(void) {
-    const char *ext = NULL;
-    const char *in = NULL;
-    if (g_host.app->activity) {
-        ext = g_host.app->activity->externalDataPath;
-        in = g_host.app->activity->internalDataPath;
+/* Check against Android's current storage volumes, including removable media.
+ * Never infer ownership from a package substring or an old configuration. */
+static int owns_files_dir(ANativeActivity *activity, const char *path) {
+    JavaVM *vm = activity->vm;
+    JNIEnv *env = NULL;
+    if (!vm || (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
+    jclass cls = (*env)->GetObjectClass(env, activity->clazz);
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "ownsFilesDir",
+                                                  "(Ljava/lang/String;)Z") : NULL;
+    jstring value = method ? (*env)->NewStringUTF(env, path) : NULL;
+    int ok = value && (*env)->CallBooleanMethod(env, activity->clazz, method, value);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        ok = 0;
     }
+    (*vm)->DetachCurrentThread(vm);
+    return ok;
+}
+
+static int build_paths(void) {
+    ANativeActivity *activity = g_host.app->activity;
+    if (!activity || !activity->internalDataPath || activity->internalDataPath[0] != '/') return -1;
+    const char *in = activity->internalDataPath;
+    const char *ext = activity->externalDataPath;
 
     /* Load launcher settings (Vulkan driver, DXVK backend, optional SD-card files_dir)
      * from <internalDataPath>/drivers/driver_config.txt before resolving paths. */
@@ -1253,7 +1263,12 @@ static void build_paths(void) {
                     *eq = '\0';
                     const char *k = ln, *v = eq + 1;
                     if (strcmp(k, "mode") == 0) setenv("PORT_VK_DRIVER", v, 1);
-                    else if (strcmp(k, "dir") == 0) setenv("PORT_VK_DRIVER_DIR", v, 1);
+                    else if (strcmp(k, "dir") == 0) {
+                        char custom[PATH_MAX];
+                        if (join_path(custom, sizeof(custom), in, "drivers/custom") ||
+                            strcmp(custom, v)) { fclose(cf); return -1; }
+                        setenv("PORT_VK_DRIVER_DIR", custom, 1);
+                    }
                     else if (strcmp(k, "lib") == 0) setenv("PORT_VK_DRIVER_LIB", v, 1);
                     else if (strcmp(k, "name") == 0) setenv("PORT_VK_DRIVER_NAME", v, 1);
                     else if (strcmp(k, "dxvk") == 0 && v[0]) setenv("PORT_DXVK_D3D9", v, 1);
@@ -1261,8 +1276,13 @@ static void build_paths(void) {
                         setenv("PORT_RES_HEIGHT", v, 1);
                     else if (strcmp(k, "hud") == 0 && v[0])
                         setenv("DXVK_HUD", v, 1);
-                    else if (strcmp(k, "files_dir") == 0 && v[0] == '/')
-                        snprintf(cfg_files_dir, sizeof(cfg_files_dir), "%s", v);
+                    else if (strcmp(k, "files_dir") == 0) {
+                        if (*v != '/' || strlen(v) >= sizeof(cfg_files_dir)) {
+                            fclose(cf);
+                            return -1;
+                        }
+                        strcpy(cfg_files_dir, v);
+                    }
                 }
                 fclose(cf);
             }
@@ -1274,40 +1294,22 @@ static void build_paths(void) {
         }
     }
 
-    if (cfg_files_dir[0]) {
-        snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", cfg_files_dir);
-    } else if (ext && *ext) {
-        snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", ext);
-    } else {
-        snprintf(g_host.files_dir, sizeof(g_host.files_dir), "%s", FILES_FALLBACK);
-        LOGW("externalDataPath unavailable; assuming %s", g_host.files_dir);
-    }
-    if (join_path(g_host.game_root, sizeof(g_host.game_root), g_host.files_dir,
-                  "BurnoutPR") != 0) {
-        snprintf(g_host.game_root, sizeof(g_host.game_root), "%s",
-                 GAME_DATA_FALLBACK);
-    }
-    if (in && *in) {
-        if (join_path(g_host.user_root, sizeof(g_host.user_root), in, "user") != 0)
-            snprintf(g_host.user_root, sizeof(g_host.user_root), "%s/user",
-                     g_host.files_dir);
-    } else {
-        if (join_path(g_host.user_root, sizeof(g_host.user_root),
-                      g_host.files_dir, "user") != 0)
-            snprintf(g_host.user_root, sizeof(g_host.user_root), "%s/user",
-                     g_host.files_dir);
-    }
-    join_path(g_host.trap_path, sizeof(g_host.trap_path), g_host.files_dir,
-              "port-last-trap.txt");
-    join_path(g_host.log_path, sizeof(g_host.log_path), g_host.files_dir,
-              "port-runtime.log");
+    const char *root = cfg_files_dir[0] ? cfg_files_dir : (ext && *ext ? ext : in);
+    if (strlen(root) >= sizeof(g_host.files_dir) || !owns_files_dir(activity, root) ||
+        join_path(g_host.game_root, sizeof(g_host.game_root), root, "BurnoutPR") ||
+        join_path(g_host.user_root, sizeof(g_host.user_root), in, "user") ||
+        join_path(g_host.trap_path, sizeof(g_host.trap_path), root, "port-last-trap.txt") ||
+        join_path(g_host.log_path, sizeof(g_host.log_path), root, "port-runtime.log"))
+        return -1;
+    strcpy(g_host.files_dir, root);
 
     LOGI("files dir   : %s", g_host.files_dir);
     LOGI("game root   : %s", g_host.game_root);
     LOGI("user root   : %s", g_host.user_root);
 
     if (mkdir_p(g_host.user_root) != 0) {
-        LOGW("cannot create user root %s: %s", g_host.user_root, strerror(errno));
+        LOGE("cannot create user root %s: %s", g_host.user_root, strerror(errno));
+        return -1;
     }
     struct stat st;
     if (stat(g_host.game_root, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -1322,6 +1324,7 @@ static void build_paths(void) {
     recover_previous_trap();
     int fd = open(g_host.trap_path, O_WRONLY | O_CREAT | O_CLOEXEC, 0660);
     if (fd >= 0) close(fd);
+    return 0;
 }
 
 static int probe_one_mapping(const char *label, int prot) {
@@ -1460,7 +1463,11 @@ void android_main(struct android_app *app) {
         LOGI("activity recreated in the running process (pid %d): the game keeps "
              "running, only the new window is attached", getpid());
     } else {
-        build_paths();
+        if (build_paths() != 0) {
+            LOGE("App storage unavailable or invalid");
+            ANativeActivity_finish(app->activity);
+            return;
+        }
         redirect_streams_to_logcat();
         fprintf(stderr, "PORT_HOST start pid=%d sdk=%d files_dir=%s game_root=%s user_root=%s\n",
                 getpid(), android_get_device_api_level(), g_host.files_dir, g_host.game_root, g_host.user_root);
